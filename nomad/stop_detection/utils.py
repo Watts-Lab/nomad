@@ -322,12 +322,12 @@ def summarize_stop(
 
 
 def summarize_stop_durations(data, labels, traj_cols=None, **kwargs):
-    """Calculate exact elapsed minutes for each non-noise cluster.
+    """Calculate whole elapsed minutes for each non-noise cluster.
 
     Parameters
     ----------
     data : pd.DataFrame
-        Input trajectory containing numeric seconds or datetime values.
+        Input trajectory.
     labels : pd.Series
         Cluster labels aligned with the trajectory index; negative labels are noise.
     traj_cols : dict, optional
@@ -338,7 +338,7 @@ def summarize_stop_durations(data, labels, traj_cols=None, **kwargs):
     Returns
     -------
     pd.Series
-        Duration in fractional minutes, indexed by cluster ID and named
+        Duration in whole minutes, indexed by cluster ID and named
         ``duration``. Only timestamps are needed; no spatial statistics are calculated.
     """
     t_key, use_datetime = loader._fallback_time_cols_dt(data.columns, traj_cols, kwargs)
@@ -348,8 +348,10 @@ def summarize_stop_durations(data, labels, traj_cols=None, **kwargs):
     ).agg(['min', 'max'])
     durations = spans['max'] - spans['min']
     if use_datetime:
-        durations = durations.dt.total_seconds()
-    return (durations / 60).rename('duration')
+        durations = durations // pd.Timedelta(minutes=1)
+    else:
+        durations = durations // 60
+    return durations.rename('duration')
 
 
 def summarize_stops(

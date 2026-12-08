@@ -13,6 +13,7 @@ Overview of stop-detection methods
 ===================================
 
 A comparison of the stop-detection algorithms in NOMAD is shown below.
+For density-based methods, ``dur_min`` specifies the minimum stop duration in minutes.
 
 .. figure:: _static/stop_detection/benchmarking_runtime.png
    :target: source/benchmarking_of_stop_detection_algorithms.html
@@ -31,11 +32,11 @@ A comparison of the stop-detection algorithms in NOMAD is shown below.
      - Description
 
    * - :ref:`ta_dbscan <dbscan_stop>`
-     - dist_thresh, min_pts, time_thresh
+     - dist_thresh, min_pts, time_thresh, dur_min
      - Density-based clustering that finds stops as spatial clusters where points are within distance and time thresholds
 
    * - :ref:`st_hdbscan <hdbscan_stop>`
-     - time_thresh, min_pts, min_cluster_size
+     - time_thresh, min_pts, min_cluster_size, dur_min
      - Hierarchical density-based clustering that adapts to varying density levels and automatically selects clusters
 
    * - :ref:`grid_based <grid_based_stop>`
@@ -59,15 +60,6 @@ The TA-DBSCAN (Temporal-Augmented DBSCAN) algorithm is an adaptation of DBSCAN. 
 * ``min_pts`` sets the minimum number of neighbors required for a ping to form a cluster.
 
 Notice that this method also works with **geographic coordinates** (lon, lat), using Haversine distance.
-
-``ta_dbscan_labels`` and ``dbstop_labels`` filter final clusters using
-``dur_min=5`` by default. Duration is the elapsed time between the earliest and
-latest ping, compared in minutes without rounding. Clusters shorter than the
-threshold become noise (``-1``), with their core and promotion-time metadata
-cleared. Input rows and surviving cluster IDs are preserved. Set ``dur_min=0``
-to retain all durations. Stop-table and per-user wrappers forward this parameter,
-so direct label consumers and summarized stops use the same duration rule.
-Reported stop-summary durations continue to use whole minutes.
 
 **Source:** Ester, M., Kriegel, H. P., Sander, J., & Xu, X. (1996). A density-based algorithm for discovering clusters in large spatial databases with noise. *Proceedings of the Second International Conference on Knowledge Discovery and Data Mining (KDD-96)*, 226-231.
 

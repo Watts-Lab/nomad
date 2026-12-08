@@ -21,16 +21,16 @@ def ta_dbscan_labels(data,
                      return_cores=False,
                      remove_overlaps=True,
                      traj_cols=None,
-                     dur_min=5,
+                     dur_min=None,
                      **kwargs):
     """
     Return temporal DBSCAN labels.
 
     Parameters
     ----------
-    dur_min : float, default 5
-        Minimum elapsed stop duration in minutes, without rounding. Zero retains
-        all durations. Shorter clusters become noise, including core metadata.
+    dur_min : int, optional
+        Minimum elapsed stop duration in minutes. Shorter clusters are labeled
+        -1 (noise).
     return_cores : bool, default False
         Return core labels and ``promotion_time`` with cluster labels. Core
         pings use their own time; border pings use their propagating core time.
@@ -187,14 +187,15 @@ def ta_dbscan_labels(data,
             max_assigned = run_end
         prev_run_end = max_assigned
             
-    durations = utils.summarize_stop_durations(
-        data, cluster_df.set_axis(data.index), traj_cols=traj_cols, **kwargs
-    )
-    excluded = cluster_df.isin(durations.index[durations < dur_min])
-    cluster_df.loc[excluded] = -1
-    core_df.loc[excluded] = -1
-    if return_cores:
-        promotion_time.loc[excluded] = np.nan
+    if dur_min is not None:
+        durations = utils.summarize_stop_durations(
+            data, cluster_df.set_axis(data.index), traj_cols=traj_cols, **kwargs
+        )
+        excluded = cluster_df.isin(durations.index[durations < dur_min])
+        cluster_df.loc[excluded] = -1
+        core_df.loc[excluded] = -1
+        if return_cores:
+            promotion_time.loc[excluded] = np.nan
 
     if not return_cores:
         return cluster_df.set_axis(data.index)
@@ -213,7 +214,7 @@ def ta_dbscan(
     dist_thresh,
     min_pts,
     time_thresh,
-    dur_min=5,
+    dur_min=None,
     remove_overlaps=True,
     complete_output=False,
     passthrough_cols=None,
@@ -235,7 +236,7 @@ def ta_dbscan(
     min_pts : int
         Minimum number of neighbors for a core point.
     dur_min : int, optional
-        Minimum duration (minutes) for a stop (default: 5).
+        Minimum duration (minutes) for a stop.
     complete_output : bool, optional
         Include extra stats if True (default: False).
     passthrough_cols : list, optional
@@ -302,7 +303,7 @@ def ta_dbscan_per_user(
     dist_thresh,
     min_pts,
     time_thresh,
-    dur_min=5,
+    dur_min=None,
     complete_output=False,
     passthrough_cols=None,
     traj_cols=None,
@@ -353,13 +354,14 @@ def ta_dbscan_labels_per_user(
     traj_cols=None,
     n_jobs=1,
     print_progress=False,
-    dur_min=5,
+    dur_min=None,
     **kwargs
 ):
     """
     Run ta_dbscan_labels on each user separately and concatenate labels.
 
-    ``dur_min`` defaults to 5 elapsed minutes and is forwarded to the label function.
+    ``dur_min`` is the minimum cluster duration in minutes for a cluster to be
+    considered a stop.
 
     Raises if 'user_id' not in traj_cols or missing from data.
     """
@@ -396,16 +398,16 @@ def dbstop_labels(data,
                  time_thresh,
                  return_cores=False,
                  traj_cols=None,
-                 dur_min=5,
+                 dur_min=None,
                  **kwargs):
     """
     Return density-based stop labels.
 
     Parameters
     ----------
-    dur_min : float, default 5
-        Minimum elapsed stop duration in minutes, without rounding. Zero retains
-        all durations. Shorter clusters become noise, including core metadata.
+    dur_min : int, optional
+        Minimum elapsed stop duration in minutes. Shorter clusters become noise,
+        including core metadata.
     return_cores : bool, default False
         Return core labels and ``promotion_time`` with cluster labels.
         ``promotion_time`` is the sweep time that propagates final membership.
@@ -535,14 +537,15 @@ def dbstop_labels(data,
                     if return_cores:
                         promotion_time.at[curr_time] = np.nan
 
-    durations = utils.summarize_stop_durations(
-        data, cluster_df.set_axis(data.index), traj_cols=traj_cols, **kwargs
-    )
-    excluded = cluster_df.isin(durations.index[durations < dur_min])
-    cluster_df.loc[excluded] = -1
-    core_df.loc[excluded] = -1
-    if return_cores:
-        promotion_time.loc[excluded] = np.nan
+    if dur_min is not None:
+        durations = utils.summarize_stop_durations(
+            data, cluster_df.set_axis(data.index), traj_cols=traj_cols, **kwargs
+        )
+        excluded = cluster_df.isin(durations.index[durations < dur_min])
+        cluster_df.loc[excluded] = -1
+        core_df.loc[excluded] = -1
+        if return_cores:
+            promotion_time.loc[excluded] = np.nan
 
     if not return_cores:
         return cluster_df.set_axis(data.index)
@@ -561,7 +564,7 @@ def dbstop(
     dist_thresh,
     min_pts,
     time_thresh,
-    dur_min=5,
+    dur_min=None,
     complete_output=False,
     passthrough_cols=None,
     keep_col_names=True,
@@ -582,7 +585,7 @@ def dbstop(
     min_pts : int
         Minimum number of neighbors for a core point.
     dur_min : int, optional
-        Minimum duration (minutes) for a stop (default: 5).
+        Minimum duration (minutes) for a stop.
     complete_output : bool, optional
         Include extra stats if True (default: False).
     passthrough_cols : list, optional
@@ -649,7 +652,7 @@ def dbstop_per_user(
     dist_thresh,
     min_pts,
     time_thresh,
-    dur_min=5,
+    dur_min=None,
     complete_output=False,
     passthrough_cols=None,
     keep_col_names=True,
@@ -701,13 +704,14 @@ def dbstop_labels_per_user(
     traj_cols=None,
     n_jobs=1,
     print_progress=False,
-    dur_min=5,
+    dur_min=None,
     **kwargs
 ):
     """
     Run dbstop_labels on each user separately and concatenate labels.
 
-    ``dur_min`` defaults to 5 elapsed minutes and is forwarded to the label function.
+    ``dur_min`` is the minimum cluster duration in minutes for a cluster to be
+    considered a stop.
 
     Raises if 'user_id' not in traj_cols or missing from data.
     """

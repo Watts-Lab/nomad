@@ -42,35 +42,40 @@ from pandas.api.types import is_integer_dtype
 import numpy as np
 
 
-@pytest.mark.parametrize("labeler", [ta_dbscan_labels, dbstop_labels])
-def test_density_labels_filter_short_stops(two_stop_traj, labeler):
+@pytest.mark.parametrize("stop_detection_alg", [ta_dbscan_labels, dbstop_labels])
+def test_density_labels_filter_short_stops(two_stop_traj, stop_detection_alg):
     # Keep a 90-second stop followed by a 9.5-minute stop, preserving input indices.
     data = pd.concat([two_stop_traj.iloc[:4], two_stop_traj.iloc[20:]])
     kwargs = dict(dist_thresh=30, min_pts=2, time_thresh=5)
-    result = labeler(data, return_cores=True, **kwargs)
+    result = stop_detection_alg(data, return_cores=True, dur_min=5, **kwargs)
 
     assert result.index.equals(data.index)
     assert result["cluster"].tolist() == [-1] * 4 + [1] * 20
     assert (result["core"].iloc[:4] == -1).all()
     assert result["promotion_time"].iloc[:4].isna().all()
-    pd.testing.assert_series_equal(labeler(data, **kwargs), result["cluster"])
-    assert labeler(data, dur_min=0, **kwargs).tolist() == [0] * 4 + [1] * 20
-    assert (labeler(data, dur_min=10, **kwargs) == -1).all()
+    pd.testing.assert_series_equal(stop_detection_alg(data, dur_min=5, **kwargs), result["cluster"])
+    assert stop_detection_alg(data, **kwargs).tolist() == [0] * 4 + [1] * 20
+    assert stop_detection_alg(data, dur_min=0, **kwargs).tolist() == [0] * 4 + [1] * 20
+    assert (stop_detection_alg(data, dur_min=10, **kwargs) == -1).all()
 
 
-@pytest.mark.parametrize("stopper,stop_wrapper,label_wrapper", [
+@pytest.mark.parametrize("stop_detection_alg,alg_per_user,alg_labels", [
     (ta_dbscan, ta_dbscan_per_user, ta_dbscan_labels_per_user),
     (dbstop, dbstop_per_user, dbstop_labels_per_user),
 ])
-def test_density_duration_forwarding(two_stop_traj, stopper, stop_wrapper, label_wrapper):
+def test_density_duration_forwarding(two_stop_traj, stop_detection_alg, alg_per_user, alg_labels):
     data = two_stop_traj.iloc[:4].assign(uid="a")
-    kwargs = dict(dist_thresh=30, min_pts=2, time_thresh=5, dur_min=1.5,
+    kwargs = dict(dist_thresh=30, min_pts=2, time_thresh=5, dur_min=1,
                   traj_cols={"user_id": "uid"})
 
-    # The exact 1.5-minute threshold passes, although summaries report whole minutes.
-    assert stopper(data, **kwargs)["duration"].tolist() == [1]
-    assert stop_wrapper(data, **kwargs)["duration"].tolist() == [1]
-    assert label_wrapper(data, **kwargs).tolist() == [0] * 4
+    # The stop meets the one-minute threshold.
+    assert stop_detection_alg(data, **kwargs)["duration"].tolist() == [1]
+    assert alg_per_user(data, **kwargs)["duration"].tolist() == [1]
+    assert alg_labels(data, **kwargs).tolist() == [0] * 4
+    kwargs.pop("dur_min")
+    assert stop_detection_alg(data, **kwargs)["duration"].tolist() == [1]
+    assert alg_per_user(data, **kwargs)["duration"].tolist() == [1]
+    assert alg_labels(data, **kwargs).tolist() == [0] * 4
 
 
 @pytest.fixture
@@ -1122,7 +1127,7 @@ def test_label_concat_with_empty_input_preserves_schema(
 
 @pytest.mark.parametrize("tz", ["UTC", "America/New_York"])
 @pytest.mark.parametrize(
-    "label_function,kwargs",
+    "stop_detection_alg,kwargs",
     [
         pytest.param(
             dbstop_labels,
@@ -1136,7 +1141,7 @@ def test_label_concat_with_empty_input_preserves_schema(
         ),
     ],
 )
-def test_daily_buckets_with_empty_day_preserve_dtypes(label_function, kwargs, tz):
+def test_daily_buckets_with_empty_day_preserve_dtypes(stop_detection_alg, kwargs, tz):
     times = pd.to_datetime(
         [0, 60, 120, 3 * 86400, 3 * 86400 + 60, 3 * 86400 + 120], unit="s", utc=True
     ).tz_convert(tz)
@@ -1146,9 +1151,9 @@ def test_daily_buckets_with_empty_day_preserve_dtypes(label_function, kwargs, tz
     assert any(group.empty for group in buckets)
 
     combined = pd.concat(
-        [label_function(group, datetime="datetime", x="x", y="y", **kwargs) for group in buckets]
+        [stop_detection_alg(group, datetime="datetime", x="x", y="y", **kwargs) for group in buckets]
     )
-    reference = label_function(data, datetime="datetime", x="x", y="y", **kwargs)
+    reference = stop_detection_alg(data, datetime="datetime", x="x", y="y", **kwargs)
 
     assert len(combined) == len(data)
     if isinstance(combined, pd.DataFrame):

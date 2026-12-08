@@ -88,7 +88,7 @@ def test_point_output_algorithms_do_not_advertise_config_key():
 
 
 @pytest.mark.parametrize(
-    ("label_function", "editable_parameters"),
+    ("stop_detection_alg", "editable_parameters"),
     [
         (
             sequential_algs.detect_stops_labels,
@@ -128,12 +128,12 @@ def test_point_output_algorithms_do_not_advertise_config_key():
         ),
     ],
 )
-def test_algorithm_parameters_remain_editable(label_function, editable_parameters):
-    assert editable_parameters <= set(inspect.signature(label_function).parameters)
+def test_algorithm_parameters_remain_editable(stop_detection_alg, editable_parameters):
+    assert editable_parameters <= set(inspect.signature(stop_detection_alg).parameters)
 
 
 @pytest.mark.parametrize(
-    ("label_function", "kwargs"),
+    ("stop_detection_alg", "kwargs"),
     [
         (
             density_algs.ta_dbscan_labels,
@@ -160,12 +160,12 @@ def test_algorithm_parameters_remain_editable(label_function, editable_parameter
 )
 def test_density_return_cores_returns_label_metadata(
     single_user_trajectory,
-    label_function,
+    stop_detection_alg,
     kwargs,
 ):
     data, traj_cols = single_user_trajectory
 
-    core_points = label_function(
+    core_points = stop_detection_alg(
         data,
         return_cores=True,
         traj_cols=traj_cols,
@@ -179,7 +179,7 @@ def test_density_return_cores_returns_label_metadata(
     assert core_points.loc[core_points["cluster"] < 0, "promotion_time"].isna().all()
     assert core_points.loc[core_points["core"] >= 0, "promotion_time"].notna().all()
 
-    labels = label_function(data, traj_cols=traj_cols, **kwargs)
+    labels = stop_detection_alg(data, traj_cols=traj_cols, **kwargs)
     pd.testing.assert_series_equal(
         core_points["cluster"],
         labels,
@@ -187,7 +187,7 @@ def test_density_return_cores_returns_label_metadata(
 
 
 @pytest.mark.parametrize(
-    ("label_function", "kwargs", "expected_promotion_times"),
+    ("stop_detection_alg", "kwargs", "expected_promotion_times"),
     [
         (density_algs.ta_dbscan_labels, {"dur_min": 0}, [120, 120, 120]),
         (density_algs.dbstop_labels, {"dur_min": 0}, [120, 120, 240]),
@@ -195,7 +195,7 @@ def test_density_return_cores_returns_label_metadata(
     ],
 )
 def test_density_promotion_time_records_propagation(
-    label_function,
+    stop_detection_alg,
     kwargs,
     expected_promotion_times,
 ):
@@ -214,7 +214,7 @@ def test_density_promotion_time_records_propagation(
         "y": "y",
     }
 
-    output = label_function(
+    output = stop_detection_alg(
         data,
         dist_thresh=0.5,
         min_pts=2,
@@ -393,7 +393,7 @@ def test_hdbscan_propagates_min_pts_to_cluster_hierarchy(
 
 
 @pytest.mark.parametrize(
-    ("per_user_function", "kwargs"),
+    ("alg_per_user", "kwargs"),
     [
         (
             density_algs.ta_dbscan_labels_per_user,
@@ -420,7 +420,7 @@ def test_hdbscan_propagates_min_pts_to_cluster_hierarchy(
 )
 def test_density_per_user_return_cores_has_label_metadata(
     single_user_trajectory,
-    per_user_function,
+    alg_per_user,
     kwargs,
 ):
     data, traj_cols = single_user_trajectory
@@ -430,7 +430,7 @@ def test_density_per_user_return_cores_has_label_metadata(
     )
     multi_user = pd.concat([data, second_user], ignore_index=True)
 
-    core_points = per_user_function(
+    core_points = alg_per_user(
         multi_user,
         return_cores=True,
         traj_cols=traj_cols,
