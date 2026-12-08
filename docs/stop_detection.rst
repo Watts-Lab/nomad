@@ -13,6 +13,7 @@ Overview of stop-detection methods
 ===================================
 
 A comparison of the stop-detection algorithms in NOMAD is shown below.
+For density-based methods, ``dur_min`` specifies the minimum stop duration in minutes.
 
 .. figure:: _static/stop_detection/benchmarking_runtime.png
    :target: source/benchmarking_of_stop_detection_algorithms.html
@@ -31,11 +32,11 @@ A comparison of the stop-detection algorithms in NOMAD is shown below.
      - Description
 
    * - :ref:`ta_dbscan <dbscan_stop>`
-     - dist_thresh, min_pts, time_thresh
+     - dist_thresh, min_pts, time_thresh, dur_min
      - Density-based clustering that finds stops as spatial clusters where points are within distance and time thresholds
 
    * - :ref:`st_hdbscan <hdbscan_stop>`
-     - time_thresh, min_pts, min_cluster_size
+     - time_thresh, min_pts, min_cluster_size, dur_min
      - Hierarchical density-based clustering that adapts to varying density levels and automatically selects clusters
 
    * - :ref:`grid_based <grid_based_stop>`
