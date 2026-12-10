@@ -868,6 +868,97 @@ def test_sequential_ground_truth(agent_traj_ground_truth):
     num_clusters = sum(sequential_out.unique() > -1)
     assert 2 <= num_clusters <= 5, f"Expected 2-5 stops, got {num_clusters}"
 
+def test_sequential_noise_tolerance_disabled():
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 1200],
+        "x": [0.0, 0.0, 120.0, 0.0, 0.0],
+        "y": [0.0] * 5,
+    })
+
+    labels = detect_stops_labels(
+        data, delta_roam=100, dt_max=15, dur_min=5,
+        max_distance_threshold=None,
+    )
+
+    assert labels.tolist() == [0, 0, -1, 1, 1]
+
+def test_sequential_noise_tolerance_multiple_pings():
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 1200],
+        "x": [0.0, 0.0, 120.0, 130.0, 0.0],
+        "y": [0.0] * 5,
+    })
+
+    labels = detect_stops_labels(
+        data, delta_roam=100, dt_max=15, dur_min=5,
+        max_distance_threshold=150,
+    )
+
+    assert labels.tolist() == [0, 0, -1, -1, 0]
+
+def test_sequential_noise_tolerance_prevents_drift():
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 1200, 1500],
+        "x": [0.0, 0.0, 120.0, 200.0, 0.0, 0.0],
+        "y": [0.0] * 6,
+    })
+
+    labels = detect_stops_labels(
+        data, delta_roam=100, dt_max=15, dur_min=5,
+        max_distance_threshold=150,
+    )
+
+    assert labels.tolist() == [0, 0, -1, -1, 1, 1]
+
+def test_sequential_noise_tolerance_duration():
+    data = pd.DataFrame({
+        "timestamp": [0, 60, 300, 540],
+        "x": [0.0, 0.0, 120.0, 130.0],
+        "y": [0.0] * 4,
+    })
+
+    labels = detect_stops_labels(
+        data, delta_roam=100, dt_max=15, dur_min=5,
+        max_distance_threshold=150,
+    )
+
+    assert labels.tolist() == [-1, -1, -1, -1]
+
+def test_sequential_noise_tolerance_centroid():
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900],
+        "x": [0.0, 0.0, 120.0, -90.0],
+        "y": [0.0] * 4,
+    })
+
+    labels = detect_stops_labels(
+        data, delta_roam=100, dt_max=15, dur_min=5,
+        method="centroid",
+        max_distance_threshold=150,
+    )
+
+    assert labels.tolist() == [0, 0, -1, 0]
+
+def test_sequential_noise_tolerance_stop_summary():
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 1200],
+        "x": [0.0, 0.0, 120.0, 130.0, 0.0],
+        "y": [0.0] * 5,
+    })
+
+    stops = detect_stops(
+        data,
+        delta_roam=100,
+        dt_max=15,
+        dur_min=5,
+        max_distance_threshold=150,
+        complete_output=True,
+    )
+
+    assert len(stops) == 1
+    assert stops["n_pings"].iloc[0] == 3
+    assert stops["duration"].iloc[0] == 20
+    assert stops["x"].iloc[0] == 0.0
 
 @pytest.mark.parametrize(
     "algo_name",
