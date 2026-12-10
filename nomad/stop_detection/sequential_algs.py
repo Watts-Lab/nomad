@@ -16,6 +16,7 @@ def detect_stops_labels(
     dur_min=5.0,
     method='sliding',
     traj_cols=None,
+    max_distance_threshold=None,
     **kwargs
 ):
     """
@@ -25,6 +26,9 @@ def detect_stops_labels(
     - Spatial constraint: all points within delta_roam of first point in window
     - Temporal constraint: no gaps > dt_max between consecutive points
     - Duration constraint: total duration >= dur_min
+    - Optional noise tolerance: pings outside the containment area may be skipped 
+      without terminating the candidate stop if they are within max_distance_threshold 
+      of the last accepted cluster member.
     
     Parameters
     ----------
@@ -40,6 +44,11 @@ def detect_stops_labels(
         Method to use ('sliding' or 'centroid') for the anchor point of the active stop
     traj_cols : dict, optional
         Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'
+    max_distance_threshold : float, optional
+        Maximum distance from the last accepted cluster member within which a ping outside 
+        the containment area can be skipped without terminating the candidate stop.
+        Uses meters for haversine or map units for euclidean. If None, spatial violations 
+        immediately terminate the candidate stop. Default is None.
     **kwargs
         Passed along to column detection helper
         
@@ -80,6 +89,7 @@ def detect_stops_labels(
         j = i + 1
         anchor_coords = coords[i]
         start_time = times.iloc[i]
+        current_cluster = [i]
         
         # Slide window forward
         while j < n:
@@ -95,20 +105,37 @@ def detect_stops_labels(
             
             # Check if moved beyond distance threshold
             if dist > delta_roam:
+                if max_distance_threshold is not None:
+                    last_coords = coords[current_cluster[-1]]
+
+                    if use_lon_lat:
+                        last_dist = _haversine_distance(
+                            last_coords, coords[j], radians=False
+                        )
+                    else:
+                        last_dist = np.linalg.norm(coords[j] - last_coords)
+
+                    if last_dist <= max_distance_threshold:
+                        j += 1
+                        continue
+
                 break
             
             # Update centroid if using centroid method
             if method == 'centroid':
-                anchor_coords = ((j-i) * anchor_coords + coords[j]) / (j - i + 1)
+                anchor_coords = (
+                    len(current_cluster) * anchor_coords + coords[j]
+                ) / (len(current_cluster) + 1)
             
+            current_cluster.append(j)
             j += 1
         
         # Check if we have a valid stop (enough time spent)
-        time_spent = (times.iloc[j-1] - start_time) / 60  # Convert to minutes
+        time_spent = (times.iloc[current_cluster[-1]] - start_time) / 60  # Convert to minutes
         
         if time_spent >= dur_min:
             # Assign cluster label to all points in this stop
-            labels[i:j] = cluster_id
+            labels[current_cluster] = cluster_id
             cluster_id += 1
             # Move to the point that broke the stop
             i = j
