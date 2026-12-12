@@ -54,6 +54,13 @@ def test_noise_splits_visits_to_same_location(home_work_home):
     assert labels["location_cluster"].tolist() == [0, 0, -1, 0, 0, 0]
 
 
+def test_ignored_noise_joins_visits_to_same_location(home_work_home):
+    home_work_home["x"] = [0., 0., 100., 0., 0., 0.]
+    labels = infostop_labels(home_work_home, r1=1, r2=1, merge_stop_method="ignore")
+
+    assert labels.tolist() == [0, 0, -1, 0, 0, 0]
+
+
 def test_gap_longer_than_dt_max_splits_visits(home_work_home):
     home_work_home["x"] = 0.
     home_work_home["timestamp"] = [0, 300, 3600, 3900, 7200, 7500]

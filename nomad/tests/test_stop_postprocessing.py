@@ -403,6 +403,21 @@ def test_merge_stops_does_not_merge_missing_locations():
     assert len(merged) == 2
 
 
+def test_merge_stops_ignore_merges_across_missing_location():
+    stops = pd.DataFrame(
+        {
+            'start_timestamp': [0, 15 * 60, 30 * 60],
+            'duration': [10, 10, 10],
+            'location_id': [4, pd.NA, 4],
+        }
+    )
+
+    merged = merge_stops(stops, merge_stop_method='ignore')
+
+    assert merged['start_timestamp'].tolist() == [0]
+    assert merged['duration'].tolist() == [40]
+
+
 def test_merge_stops_returns_typed_empty_cluster():
     stops = pd.DataFrame(
         columns=['start_timestamp', 'duration', 'location_id']

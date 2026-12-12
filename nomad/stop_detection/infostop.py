@@ -1,11 +1,13 @@
 """Infostop: running-median stops grouped into recurring locations with Infomap."""
 
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 
 import nomad.io.base as loader
 from nomad.stop_detection import utils
-from nomad.stop_detection.sequential_algs import detect_stops_labels, grid_based_labels
+from nomad.stop_detection.postprocessing import _merge_stops_from_agg
+from nomad.stop_detection.sequential_algs import detect_stops_labels
 from nomad.visit_attribution.visit_attribution import _detect_locations
 
 
@@ -19,6 +21,7 @@ def infostop_labels(
     return_location_clusters=False,
     seed=123,
     num_trials=50,
+    merge_stop_method='break',
     **kwargs
 ):
     """
@@ -46,6 +49,10 @@ def infostop_labels(
         Infomap random seed.
     num_trials : int, default 50
         Number of Infomap trials; the best partition is kept.
+    merge_stop_method : {'break', 'ignore'}, default 'break'
+        Whether noise pings between two events at the same location split them
+        into separate visits (``'break'``) or are ignored so the events form
+        one visit (``'ignore'``). Ignored noise pings keep the label -1.
     **kwargs
         Passed along to the column-detection helper.
 
@@ -59,14 +66,17 @@ def infostop_labels(
     -----
     Stationary events come from ``detect_stops_labels(method='median')``.
     Their medians are clustered by ``detect_locations(method='infomap')``,
-    and ``grid_based_labels`` splits the located pings into visits at noise,
-    a change of location, or a gap longer than ``dt_max``. Distances are in
+    and ``_merge_stops_from_agg`` merges consecutive events into visits unless
+    the location changes, the gap exceeds ``dt_max``, or noise intervenes and
+    ``merge_stop_method='break'``. Distances are in
     projected units, or meters for longitude/latitude.
     """
     if not isinstance(data, (pd.DataFrame, gpd.GeoDataFrame)):
         raise TypeError("Input 'data' must be a pandas DataFrame or GeoDataFrame.")
 
-    t_key, _, _, _, _ = utils._fallback_st_cols(data.columns, traj_cols, kwargs)
+    if merge_stop_method not in ('break', 'ignore'):
+        raise ValueError("merge_stop_method must be 'break' or 'ignore'")
+    t_key, _, _, use_datetime, _ = utils._fallback_st_cols(data.columns, traj_cols, kwargs)
     cols = loader._parse_traj_cols(data.columns, traj_cols, kwargs, warn=False)
     user_col = cols['user_id']
     if user_col in data.columns and data[user_col].nunique(dropna=False) > 1:
@@ -77,6 +87,7 @@ def infostop_labels(
         data, delta_roam=r1, dt_max=dt_max, dur_min=dur_min,
         method='median', traj_cols=traj_cols, **kwargs,
     )
+    visits = pd.Series(-1, index=data.index, name='cluster')
     locations = pd.Series(pd.NA, index=data.index, dtype='Int64')
     if (events >= 0).any():
         stops = utils.summarize_stops(data, events, method='median', traj_cols=traj_cols, **kwargs)
@@ -87,12 +98,29 @@ def infostop_labels(
         )
         locations = events.map(stop_locations.set_axis(stops['cluster'])).astype('Int64')
 
-    time_col = cols[t_key]
-    visits = grid_based_labels(
-        pd.DataFrame({time_col: data[time_col], location_col: locations}),
-        time_thresh=dt_max,
-        traj_cols={t_key: time_col, 'location_id': location_col},
-    )
+        # One row per run of equal event labels, noise runs included.
+        labels = events.to_numpy()
+        first = np.flatnonzero(np.r_[True, labels[1:] != labels[:-1]])
+        last = np.r_[first[1:] - 1, len(labels) - 1]
+        times = data[cols[t_key]]
+        end_col = cols['end_datetime' if use_datetime else 'end_timestamp']
+        segments = pd.DataFrame({
+            'cluster': labels[first],
+            cols[t_key]: times.iloc[first].to_numpy(),
+            end_col: times.iloc[last].to_numpy(),
+            location_col: locations.iloc[first].to_numpy(),
+        })
+        relabeling = _merge_stops_from_agg(
+            segments,
+            traj_cols=cols,
+            t_key=t_key,
+            use_datetime=use_datetime,
+            time_thresh=dt_max,
+            return_relabeling=True,
+            location_col=location_col,
+            merge_stop_method=merge_stop_method,
+        )
+        visits = events.map(relabeling).rename('cluster')
 
     if return_location_clusters:
         return pd.DataFrame({'cluster': visits, location_col: locations.fillna(-1).astype(int)}, index=data.index)
@@ -111,6 +139,7 @@ def infostop(
     traj_cols=None,
     seed=123,
     num_trials=50,
+    merge_stop_method='break',
     **kwargs
 ):
     """
@@ -120,7 +149,7 @@ def infostop(
     ----------
     data : pd.DataFrame or GeoDataFrame
         Input trajectory with spatial and temporal columns.
-    r1, r2, dur_min, dt_max, seed, num_trials
+    r1, r2, dur_min, dt_max, seed, num_trials, merge_stop_method
         See :func:`infostop_labels`.
     complete_output : bool, default False
         If True, include additional summary statistics in output.
@@ -152,6 +181,7 @@ def infostop(
         return_location_clusters=True,
         seed=seed,
         num_trials=num_trials,
+        merge_stop_method=merge_stop_method,
         traj_cols=traj_cols,
         **kwargs
     )
@@ -180,6 +210,7 @@ def infostop_per_user(
     passthrough_cols=None,
     keep_col_names=True,
     traj_cols=None,
+    merge_stop_method='break',
     n_jobs=1,
     print_progress=False,
     **kwargs
@@ -209,6 +240,7 @@ def infostop_per_user(
             "passthrough_cols": pt_cols,
             "keep_col_names": keep_col_names,
             "traj_cols": traj_cols,
+            "merge_stop_method": merge_stop_method,
             **kwargs,
         },
         reset_index=True,
@@ -226,6 +258,7 @@ def infostop_labels_per_user(
     dt_max=60,
     traj_cols=None,
     return_location_clusters=False,
+    merge_stop_method='break',
     n_jobs=1,
     print_progress=False,
     **kwargs
@@ -251,6 +284,7 @@ def infostop_labels_per_user(
             "dt_max": dt_max,
             "return_location_clusters": return_location_clusters,
             "traj_cols": traj_cols,
+            "merge_stop_method": merge_stop_method,
             **kwargs,
         },
         n_jobs=n_jobs,

@@ -39,8 +39,15 @@ def _merge_stops_from_agg(
     time_thresh=60,
     return_relabeling=False,
     location_col=None,
+    merge_stop_method='break',
 ):
-    """Merge a chronological single-user stop table or return its relabeling."""
+    """
+    Merge a chronological single-user stop table or return its relabeling.
+
+    Rows with a missing location are noise. With ``merge_stop_method='break'``
+    they separate the stops around them; with ``'ignore'`` same-location stops
+    on either side merge across them, still subject to ``time_thresh``.
+    """
     start_col = traj_cols[t_key]
     end_key = 'end_datetime' if use_datetime else 'end_timestamp'
     end_col = traj_cols[end_key]
@@ -64,19 +71,36 @@ def _merge_stops_from_agg(
     )
     location_col = location_col or traj_cols['location_id']
     location_codes = pd.Series(pd.factorize(stop_rows[location_col], sort=False)[0])
-    same_location = location_codes.eq(location_codes.shift()) & location_codes.ne(-1)
-    sequence_id = (~same_location).cumsum()
+    noise = location_codes.eq(-1)
+    ignore_noise = merge_stop_method == 'ignore' and noise.any()
+    ends = stop_rows[end_col]
+    if ignore_noise:
+        # Compare each stop with the last non-noise stop before it.
+        location_codes = location_codes.mask(noise)
+        ends = ends.mask(noise)
+        previous_codes = location_codes.ffill().shift()
+    else:
+        previous_codes = location_codes.shift()
+    same_location = location_codes.eq(previous_codes) & ~noise
+    sequence_start = ~same_location & ~noise if ignore_noise else ~same_location
+    sequence_id = sequence_start.cumsum()
     # A running maximum handles intervals contained inside a longer stop.
-    previous_end = stop_rows.groupby(sequence_id, sort=False)[end_col].cummax().shift()
+    previous_end = ends.groupby(sequence_id, sort=False).cummax()
+    if ignore_noise:
+        previous_end = previous_end.ffill()
     new_visit = (
         ~same_location
-        | stop_rows[start_col].sub(previous_end).gt(gap_threshold)
+        | stop_rows[start_col].sub(previous_end.shift()).gt(gap_threshold)
     ).fillna(True)
+    if ignore_noise:
+        # Noise joins the visit when the next non-noise stop continues it.
+        next_continues = (~new_visit).astype(float).mask(noise).bfill().eq(1)
+        new_visit &= ~(noise & next_continues)
     visit_id = new_visit.cumsum()
     if return_relabeling:
         relabeling = pd.Series(
-            visit_id.to_numpy() - 1,
-            index=stop_rows['cluster'],
+            pd.factorize(visit_id[~noise])[0],
+            index=stop_rows.loc[~noise, 'cluster'],
             name='cluster',
         )
         relabeling.loc[-1] = -1
@@ -110,6 +134,7 @@ def merge_stops(
     stops,
     time_thresh=60,
     location_col=None,
+    merge_stop_method='break',
     method='grid_based',
     algorithm=None,
     algorithm_kwargs=None,
@@ -132,6 +157,10 @@ def merge_stops(
     location_col : str, optional
         Location identifier column. Defaults to the ``location_id`` mapping in
         ``traj_cols``.
+    merge_stop_method : {'break', 'ignore'}, default 'break'
+        How noise (rows with a missing location) between two stops at the same
+        location is handled. ``'break'`` keeps the stops separate; ``'ignore'``
+        merges them across the noise when the gap is within ``time_thresh``.
     method : {'grid_based', 'custom'}, default 'grid_based'
         Stop-detection method used for a location-labeled ping table. This is
         ignored when ``stops`` is already a stop table.
@@ -169,6 +198,8 @@ def merge_stops(
         raise TypeError("time_thresh must be an integer number of minutes")
     if time_thresh < 0:
         raise ValueError("time_thresh must be nonnegative")
+    if merge_stop_method not in ('break', 'ignore'):
+        raise ValueError("merge_stop_method must be 'break' or 'ignore'")
 
     t_key, use_datetime = loader._fallback_time_cols_dt(
         stops.columns, traj_cols, kwargs
@@ -195,10 +226,13 @@ def merge_stops(
             t_key=t_key,
             use_datetime=use_datetime,
             time_thresh=time_thresh,
+            merge_stop_method=merge_stop_method,
         )
 
     if t_key in ('start_timestamp', 'start_datetime'):
         raise ValueError("Stops must contain either end time or duration columns")
+    if merge_stop_method == 'ignore':
+        stops = stops.loc[stops[location_col].notna()]
 
     if method == 'grid_based':
         if algorithm is not None or algorithm_kwargs is not None:
