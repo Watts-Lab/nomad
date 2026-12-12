@@ -104,7 +104,10 @@ class Agent:
                  y=None,
                  location=None,
                  datetime=None,
-                 timestamp=None):
+                 timestamp=None,
+                 *,
+                 street_speed=3.33,
+                 street_still_prob=0.0):
         """
         Initialize an agent in the city simulation, with optional existing data.
 
@@ -122,6 +125,13 @@ class Agent:
             Per-building-type probabilities of staying still (default: DEFAULT_STILL_PROBS).
         speeds : dict, optional
             Per-building-type movement scalars (default: DEFAULT_SPEEDS).
+        street_speed : float, optional
+            Average forward movement along a street route in grid cells per minute.
+            Defaults to 3.33, preserving the original street movement behavior.
+        street_still_prob : float, optional
+            Probability of remaining in place per simulation step while on a
+            street. Defaults to 0. The probability applies per step, so its
+            interpretation depends on the simulation time step dt.
         destination_diary : pandas.DataFrame, optional
             If provided, a DataFrame with columns ['datetime','timestamp','duration','location'].
         trajectory : pandas.DataFrame, optional
@@ -164,6 +174,12 @@ class Agent:
 
         self.still_probs = still_probs
         self.speeds = speeds
+        if not np.isfinite(street_speed) or street_speed <= 0:
+            raise ValueError("street_speed must be a finite positive number")
+        if not np.isfinite(street_still_prob) or not 0 <= street_still_prob <= 1:
+            raise ValueError("street_still_prob must be between 0 and 1")
+        self.street_speed = float(street_speed)
+        self.street_still_prob = float(street_still_prob)
         self.visit_freqs = None
 
         # Initialize last_ping
@@ -335,6 +351,13 @@ class Agent:
 
             return coord, destination['id']
 
+        # A street pause remains a travel step. Do not pause inside the
+        # previous building while the agent is moving toward its exit.
+        # Skip the random draw at zero to preserve existing seeded trajectories.
+        street_still_prob = getattr(self, 'street_still_prob', 0.0)
+        if not in_previous_dest and street_still_prob > 0 and rng.uniform() < street_still_prob:
+            return start_point_arr, None
+
         # Otherwise, move along streets toward destination door cell
         # If currently inside previous destination building, first move towards its door
         if in_previous_dest:
@@ -373,7 +396,7 @@ class Agent:
         # Transformed coordinates of current position along the path
         path_coord = _path_coords(path, start_point_arr)
         # TO DO: Check these parameters for realism, make them dependent on block size
-        heading_drift = 3.33 * dt # 50m/min; blocks are 15m x 15m
+        heading_drift = getattr(self, 'street_speed', 3.33) * dt
         sigma = 0.5 * dt / 1.96 # 95% prob of moving 0.5
 
         while True:
