@@ -304,6 +304,8 @@ def summarize_stop(
     distance_coords = coords[:, ::-1] if use_lon_lat else coords
     if method == 'median':
         center = np.median(coords, axis=0)
+    elif method == 'centroid':
+        center = np.mean(coords, axis=0)
     elif method == 'medoid':
         center = _medoid(distance_coords, metric=metric)
         if use_lon_lat:
@@ -406,8 +408,8 @@ def summarize_stops(
         Whether to include extended stop statistics.
     dur_min : number, optional
         Minimum summarized stop duration to retain.
-    method : {'medoid', 'median'}, default 'medoid'
-        Stop location: the medoid ping, or the coordinate-wise median.
+    method : {'medoid', 'median', 'centroid'}, default 'medoid'
+        Use the medoid ping, coordinate-wise median, or coordinate-wise mean.
     passthrough_cols : list, optional
         Columns copied into each stop summary. The first value is used by default.
     passthrough_agg : dict, optional

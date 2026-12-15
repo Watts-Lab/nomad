@@ -403,19 +403,20 @@ def test_merge_stops_does_not_merge_missing_locations():
     assert len(merged) == 2
 
 
-def test_merge_stops_ignore_merges_across_missing_location():
-    stops = pd.DataFrame(
-        {
-            'start_timestamp': [0, 15 * 60, 30 * 60],
-            'duration': [10, 10, 10],
-            'location_id': [4, pd.NA, 4],
-        }
-    )
+@pytest.mark.parametrize('merge_stop_method', ['break', 'ignore'])
+@pytest.mark.parametrize('unknown', [pd.NA, -1, '-1'])
+def test_merge_stops_keeps_unattributed_stops(merge_stop_method, unknown):
+    stops = pd.DataFrame({
+        'start_timestamp': [0, 60, 120, 180, 240],
+        'duration': [1] * 5,
+        'place': [4, unknown, unknown, 4, 4],
+    })
 
-    merged = merge_stops(stops, merge_stop_method='ignore')
+    merged = merge_stops(stops, location_col='place', merge_stop_method=merge_stop_method)
 
-    assert merged['start_timestamp'].tolist() == [0]
-    assert merged['duration'].tolist() == [40]
+    pd.testing.assert_series_equal(merged['place'], stops['place'].iloc[:4])
+    assert merged['duration'].tolist() == [1, 1, 1, 2]
+    assert merged['cluster'].tolist() == [0, 1, 2, 3]
 
 
 def test_merge_stops_returns_typed_empty_cluster():

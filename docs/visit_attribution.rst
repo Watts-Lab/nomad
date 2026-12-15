@@ -16,7 +16,7 @@ through ``traj_cols={'location_cluster': 'place'}``.
 
    stops['location_cluster'] = detect_locations(stops, epsilon=50)
 
-``epsilon`` limits neighbor distance, rather than the diameter of a whole cluster.
+``epsilon`` sets the maximum distance between neighbors.
 Distances use projected coordinate units, or meters for longitude/latitude.
 Noise rows receive individual location clusters. ``return_locations=True`` also
 returns centers, convex-hull extents, and row counts for projected coordinates.

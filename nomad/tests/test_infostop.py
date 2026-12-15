@@ -31,6 +31,15 @@ def test_infostop_stop_table_keeps_location_cluster(home_work_home):
     assert stops["location_cluster"].dtype == "Int64"
 
 
+def test_centroid_method_uses_running_mean_and_summarizes_visit():
+    data = pd.DataFrame({"x": [0., 0., 3., 4.], "y": 0., "timestamp": np.arange(4) * 300})
+
+    stops = infostop(data, r1=3, r2=1, method="centroid")
+
+    assert stops["x"].tolist() == [1.75]
+    assert stops["duration"].tolist() == [15]
+
+
 def test_infostop_supports_custom_location_cluster_column(home_work_home):
     stops = infostop(home_work_home, r1=5, r2=10, traj_cols={"location_cluster": "place"})
 
@@ -55,10 +64,10 @@ def test_noise_splits_visits_to_same_location(home_work_home):
 
 
 def test_ignored_noise_joins_visits_to_same_location(home_work_home):
-    home_work_home["x"] = [0., 0., 100., 0., 0., 0.]
+    home_work_home["x"] = [0., 0., 100., 0., 0., 100.]
     labels = infostop_labels(home_work_home, r1=1, r2=1, merge_stop_method="ignore")
 
-    assert labels.tolist() == [0, 0, -1, 0, 0, 0]
+    assert labels.tolist() == [0, 0, -1, 0, 0, -1]
 
 
 def test_gap_longer_than_dt_max_splits_visits(home_work_home):

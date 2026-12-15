@@ -484,7 +484,7 @@ def lachesis_labels(
             use_datetime=use_datetime,
             time_thresh=dt_max,
             return_relabeling=True,
-            location_col=location_col,
+            merge_col=location_col,
         )
         result = result.map(relabeling)
 

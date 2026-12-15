@@ -143,7 +143,7 @@ This algorithm has the following parameters, which determine the size of the res
 Infostop
 ========
 
-Infostop is a sequential algorithm followed by a network clustering step. Consecutive pings that stay within a distance ``r1`` of their running median form stationary events (``detect_stops_labels(method='median')``). Event medians within ``r2`` of each other are linked into a network, and Infomap groups that network into recurring locations (``detect_locations(method='infomap')``). Separate visits to the same place share a ``location_cluster``.
+Infostop is a sequential algorithm followed by a network clustering step. Consecutive pings that stay within a distance ``r1`` of their running median form stationary events (``detect_stops_labels(method='median')``). Event medians within ``r2`` of each other are linked into a network, and Infomap groups that network into recurring locations (``detect_locations(method='infomap')``). Use ``method='centroid'`` to scan and summarize events with their mean coordinates. Separate visits to the same place share a ``location_cluster``.
 
 This algorithm has the following parameters:
 

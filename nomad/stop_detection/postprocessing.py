@@ -38,30 +38,26 @@ def _merge_stops_from_agg(
     use_datetime,
     time_thresh=60,
     return_relabeling=False,
-    location_col=None,
-    merge_stop_method='break',
+    merge_col=None,
 ):
     """
     Merge a chronological single-user stop table or return its relabeling.
 
-    Rows with a missing location are noise. With ``merge_stop_method='break'``
-    they separate the stops around them; with ``'ignore'`` same-location stops
-    on either side merge across them, still subject to ``time_thresh``.
+    Stops with missing or outlier location IDs each form a separate visit.
     """
     start_col = traj_cols[t_key]
-    end_key = 'end_datetime' if use_datetime else 'end_timestamp'
-    end_col = traj_cols[end_key]
-    end_col_present = end_col in stops.columns
+    e_t_key = traj_cols['end_datetime' if use_datetime else 'end_timestamp']
+    end_col_present = e_t_key in stops.columns
     duration_col_present = traj_cols['duration'] in stops.columns
     stop_rows = stops.reset_index(drop=True)
 
     if not end_col_present:
         if use_datetime:
-            stop_rows[end_col] = stop_rows[start_col] + pd.to_timedelta(
+            stop_rows[e_t_key] = stop_rows[start_col] + pd.to_timedelta(
                 stop_rows[traj_cols['duration']], unit='min'
             )
         else:
-            stop_rows[end_col] = (
+            stop_rows[e_t_key] = (
                 stop_rows[start_col] + stop_rows[traj_cols['duration']] * 60
             )
 
@@ -69,55 +65,36 @@ def _merge_stops_from_agg(
         pd.to_timedelta(time_thresh, unit='min')
         if use_datetime else time_thresh * 60
     )
-    location_col = location_col or traj_cols['location_id']
-    location_codes = pd.Series(pd.factorize(stop_rows[location_col], sort=False)[0])
-    noise = location_codes.eq(-1)
-    ignore_noise = merge_stop_method == 'ignore' and noise.any()
-    ends = stop_rows[end_col]
-    if ignore_noise:
-        # Compare each stop with the last non-noise stop before it.
-        location_codes = location_codes.mask(noise)
-        ends = ends.mask(noise)
-        previous_codes = location_codes.ffill().shift()
-    else:
-        previous_codes = location_codes.shift()
-    same_location = location_codes.eq(previous_codes) & ~noise
-    sequence_start = ~same_location & ~noise if ignore_noise else ~same_location
-    sequence_id = sequence_start.cumsum()
+    if merge_col is None:
+        merge_col = traj_cols['location_id']
+    locations = stop_rows[merge_col]
+    location_codes = pd.Series(pd.factorize(locations, sort=False)[0])
+    known_location = locations.notna() & ~locations.isin([-1, '-1'])
+    same_location = known_location & location_codes.eq(location_codes.shift())
+    sequence_id = (~same_location).cumsum()
     # A running maximum handles intervals contained inside a longer stop.
-    previous_end = ends.groupby(sequence_id, sort=False).cummax()
-    if ignore_noise:
-        previous_end = previous_end.ffill()
+    previous_end = stop_rows.groupby(sequence_id, sort=False)[e_t_key].cummax().shift()
     new_visit = (
-        ~same_location
-        | stop_rows[start_col].sub(previous_end.shift()).gt(gap_threshold)
+        ~same_location | stop_rows[start_col].sub(previous_end).gt(gap_threshold)
     ).fillna(True)
-    if ignore_noise:
-        # Noise joins the visit when the next non-noise stop continues it.
-        next_continues = (~new_visit).astype(float).mask(noise).bfill().eq(1)
-        new_visit &= ~(noise & next_continues)
     visit_id = new_visit.cumsum()
     if return_relabeling:
+        is_stop = stop_rows['cluster'].ne(-1)
         relabeling = pd.Series(
-            pd.factorize(visit_id[~noise])[0],
-            index=stop_rows.loc[~noise, 'cluster'],
+            pd.factorize(visit_id[is_stop])[0],
+            index=stop_rows.loc[is_stop, 'cluster'],
             name='cluster',
         )
         relabeling.loc[-1] = -1
         return relabeling
 
-    user_col = traj_cols['user_id'] if traj_cols['user_id'] in stop_rows.columns else None
-    aggregations = {
-        start_col: 'first',
-        end_col: 'max',
-        location_col: 'first',
-    }
-    if user_col is not None:
-        aggregations[user_col] = 'first'
-
-    merged = stop_rows.groupby(visit_id, sort=False).agg(aggregations)
+    columns = [start_col, e_t_key, merge_col]
+    if traj_cols['user_id'] in stop_rows.columns:
+        columns.append(traj_cols['user_id'])
+    merged = stop_rows.loc[new_visit, columns].copy()
+    merged[e_t_key] = stop_rows.groupby(visit_id, sort=False)[e_t_key].max().array
     if duration_col_present:
-        duration = merged[end_col] - merged[start_col]
+        duration = merged[e_t_key] - merged[start_col]
         if use_datetime:
             duration = duration.dt.total_seconds()
         merged[traj_cols['duration']] = (duration / 60).astype(int)
@@ -125,7 +102,7 @@ def _merge_stops_from_agg(
     merged.index = stops.index[new_visit.to_numpy()]
     merged.index.name = stops.index.name
     if not end_col_present:
-        merged = merged.drop(columns=end_col)
+        merged = merged.drop(columns=e_t_key)
     merged.insert(0, 'cluster', np.arange(len(merged), dtype='int64'))
     return merged
 
@@ -134,11 +111,11 @@ def merge_stops(
     stops,
     time_thresh=60,
     location_col=None,
-    merge_stop_method='break',
     method='grid_based',
     algorithm=None,
     algorithm_kwargs=None,
     traj_cols=None,
+    merge_stop_method='break',
     **kwargs
 ):
     """
@@ -158,9 +135,10 @@ def merge_stops(
         Location identifier column. Defaults to the ``location_id`` mapping in
         ``traj_cols``.
     merge_stop_method : {'break', 'ignore'}, default 'break'
-        How noise (rows with a missing location) between two stops at the same
+        For ping tables, how missing location labels between pings at the same
         location is handled. ``'break'`` keeps the stops separate; ``'ignore'``
         merges them across the noise when the gap is within ``time_thresh``.
+        In stop tables, missing and outlier location IDs each retain their own visit.
     method : {'grid_based', 'custom'}, default 'grid_based'
         Stop-detection method used for a location-labeled ping table. This is
         ignored when ``stops`` is already a stop table.
@@ -184,7 +162,8 @@ def merge_stops(
     traj_cols = loader._parse_traj_cols(
         stops.columns, traj_cols, kwargs, warn=False
     )
-    location_col = location_col or traj_cols['location_id']
+    if location_col is None:
+        location_col = traj_cols['location_id']
     traj_cols['location_id'] = location_col
     if location_col not in stops.columns:
         raise ValueError(f"Location column '{location_col}' not found in stops DataFrame")
@@ -226,7 +205,6 @@ def merge_stops(
             t_key=t_key,
             use_datetime=use_datetime,
             time_thresh=time_thresh,
-            merge_stop_method=merge_stop_method,
         )
 
     if t_key in ('start_timestamp', 'start_datetime'):
