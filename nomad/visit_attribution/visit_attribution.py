@@ -83,7 +83,8 @@ def point_in_polygon(data, poi_table, method='centroid', data_crs=None, max_dist
             return location
 
         keys = user_key + [cluster_label]
-        major = _majority_location(location, data[keys])
+        major = location.groupby([data[key] for key in keys]).agg(
+            lambda x: x.mode().iloc[0] if not x.mode().empty else None)
         return data[keys].join(major, on=keys)[location.name]
 
     else:
@@ -113,7 +114,8 @@ def point_in_polygon(data, poi_table, method='centroid', data_crs=None, max_dist
                 loc_col = location.name
                 clustered_pings = clustered_pings.join(location)
             
-            major = _majority_location(clustered_pings[loc_col], clustered_pings[keys])
+            major = clustered_pings.groupby(keys)[loc_col].agg(
+                lambda x: x.mode().iloc[0] if not x.mode().empty else None)
 
             return data[keys].join(major, on=keys)[loc_col]
             
@@ -142,15 +144,6 @@ def point_in_polygon(data, poi_table, method='centroid', data_crs=None, max_dist
 
     return None
     
-def _majority_location(locations, keys):
-    """
-    Most frequent non-missing location per cluster (None if a cluster has none).
-    `keys` holds the cluster label column and, when present, the user column.
-    """
-    return locations.groupby([keys[col] for col in keys]).agg(
-        lambda x: x.mode().iloc[0] if not x.mode().empty else None)
-
-
 # change to point_in_polygon, move to filters.py
 def poi_map(data, poi_table, max_distance=0, data_crs=None, location_id=None, traj_cols=None, **kwargs):
     """
