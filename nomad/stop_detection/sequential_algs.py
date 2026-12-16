@@ -20,15 +20,12 @@ def detect_stops_labels(
     **kwargs
 ):
     """
-    Scan a trajectory and assign each point to a stop cluster index or -1 for noise.
-    
-    Uses a sliding window approach where points are grouped into stops based on:
-    - Spatial constraint: accepted points are within delta_roam of the active anchor
-    - Temporal constraint: no gaps > dt_max between consecutive points
-    - Duration constraint: total duration >= dur_min
-    - Optional noise tolerance: skip nearby outliers without moving the anchor.
-      Skipped pings between accepted members remain noise. Trailing outliers
-      can start a new stop.
+    Scan a trajectory and assign each ping a stop label or -1 for noise.
+
+    A sliding window groups pings within ``delta_roam`` of the anchor point.
+    Skipped pings between the first and last pings of a stop remain labeled
+    -1. Pings skipped after the last ping of a stop are reconsidered for
+    the next stop.
 
     Parameters
     ----------
@@ -37,18 +34,20 @@ def detect_stops_labels(
     delta_roam : float, default 100
         Maximum distance threshold in meters (for haversine) or map units (for euclidean)
     dt_max : float, default 15.0
-        Maximum allowed gap in minutes between consecutive points in a stop
+        Maximum gap in minutes between consecutive pings in the trajectory,
+        including skipped pings.
     dur_min : float, default 5.0
-        Minimum duration in minutes for a valid stop
+        Minimum time in minutes between the first and last pings of a stop.
     method : str, default 'sliding'
-        Method to use ('sliding' or 'centroid') for the anchor point of the active stop
+        Use the first ping as the anchor point for 'sliding' or the running
+        mean of the coordinates of accepted pings for 'centroid'.
     traj_cols : dict, optional
         Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'
     max_distance_threshold : float, optional
-        Maximum distance from the same anchor used for delta_roam (first
-        point for sliding, running mean of accepted points for centroid).
-        Pings beyond delta_roam but within this limit are skipped. Uses the
-        same units as delta_roam. If None, spatial violations end the stop.
+        Skip pings farther than ``delta_roam`` from the anchor point but
+        within this distance, without updating the anchor point. Both
+        distances use the same units. If None, the first ping beyond
+        ``delta_roam`` ends the window.
     **kwargs
         Passed along to column detection helper
         
