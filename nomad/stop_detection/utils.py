@@ -302,9 +302,7 @@ def summarize_stop(
     coords = grouped_data[[traj_cols[coord_key1], traj_cols[coord_key2]]].to_numpy()
     # haversine helpers expect [lat, lon]; output keeps [lon, lat]
     distance_coords = coords[:, ::-1] if use_lon_lat else coords
-    if method == 'median':
-        center = np.median(coords, axis=0)
-    elif method == 'centroid':
+    if method == 'centroid':
         center = np.mean(coords, axis=0)
     elif method == 'medoid':
         center = _medoid(distance_coords, metric=metric)
@@ -408,8 +406,10 @@ def summarize_stops(
         Whether to include extended stop statistics.
     dur_min : number, optional
         Minimum summarized stop duration to retain.
-    method : {'medoid', 'median', 'centroid'}, default 'medoid'
-        Use the medoid ping, coordinate-wise median, or coordinate-wise mean.
+    method : {'medoid', 'centroid'}, default 'medoid'
+        The medoid is the observed ping with the smallest total distance to
+        the other pings in the stop. The centroid is the coordinate-wise mean
+        of all pings in the stop.
     passthrough_cols : list, optional
         Columns copied into each stop summary. The first value is used by default.
     passthrough_agg : dict, optional
@@ -427,6 +427,8 @@ def summarize_stops(
     pd.DataFrame
         One row per non-noise cluster.
     """
+    if method not in ('medoid', 'centroid'):
+        raise ValueError(f"Unknown method: {method}")
     if passthrough_cols is None:
         passthrough_cols = []
 

@@ -49,12 +49,27 @@ def test_medoid_limits_distance_allocation(metric, monkeypatch):
     assert any(np.array_equal(medoid, point) for point in coords)
 
 
-def test_summarize_stops_median_location():
+def test_summarize_stops_uses_medoid_ping_by_default():
     data = pd.DataFrame({"x": [0.0, 1.0, 10.0], "y": [0.0, 4.0, 2.0], "timestamp": [0, 60, 120]})
 
-    stops = utils.summarize_stops(data, pd.Series([0, 0, 0], name="cluster"), method="median")
+    stops = utils.summarize_stops(data, pd.Series([0, 0, 0], name="cluster"))
 
-    assert stops[["x", "y"]].iloc[0].tolist() == [1.0, 2.0]
+    assert stops[["x", "y"]].iloc[0].tolist() == [1.0, 4.0]
+
+
+@pytest.mark.parametrize("label", [0, -1])
+def test_summarize_stops_rejects_median_method(label):
+    data = pd.DataFrame({"x": [0.0], "y": [0.0], "timestamp": [0]})
+
+    with pytest.raises(ValueError, match="Unknown method: median"):
+        utils.summarize_stops(data, pd.Series([label], name="cluster"), method="median")
+
+
+def test_summarize_stop_rejects_median_method():
+    data = pd.DataFrame({"x": [0.0], "y": [0.0], "timestamp": [0]})
+
+    with pytest.raises(ValueError, match="Unknown method: median"):
+        utils.summarize_stop(data, method="median")
 
 
 def test_summarize_stops_measures_geographic_diameter_in_meters():

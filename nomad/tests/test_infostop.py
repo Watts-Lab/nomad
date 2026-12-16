@@ -31,17 +31,21 @@ def test_infostop_stop_table_keeps_location_cluster(home_work_home):
     assert stops["location_cluster"].dtype == "Int64"
 
 
-@pytest.mark.parametrize("method,expected_x,expected_duration", [
-    ("centroid", 1.75, 15),
-    ("first", 1., 10),
-    ("median", 0., 10),
+@pytest.mark.parametrize("method,expected_coords,expected_duration", [
+    ("centroid", [3., 0.], 15),
+    ("first", [1., 1.], 10),
+    ("median", [1., 1.], 10),
 ])
-def test_infostop_method_controls_scan_anchor_and_visit_summary(method, expected_x, expected_duration):
-    data = pd.DataFrame({"x": [0., 0., 3., 4.], "y": 0., "timestamp": np.arange(4) * 300})
+def test_infostop_reports_a_medoid_for_each_scan_anchor(method, expected_coords, expected_duration):
+    data = pd.DataFrame({
+        "x": [0., 1., 3., 4.2],
+        "y": [0., 1., 0., 0.],
+        "timestamp": np.arange(4) * 300,
+    })
 
     stops = infostop(data, r1=3, r2=1, method=method)
 
-    assert stops["x"].tolist() == [expected_x]
+    assert stops[["x", "y"]].iloc[0].tolist() == expected_coords
     assert stops["duration"].tolist() == [expected_duration]
 
 

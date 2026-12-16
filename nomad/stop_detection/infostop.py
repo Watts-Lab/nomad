@@ -162,8 +162,7 @@ def infostop(
     r1, r2, dur_min, dt_max, seed, num_trials, merge_stop_method
         See :func:`infostop_labels`.
     method : {'first', 'centroid', 'median'}, default 'median'
-        See :func:`infostop_labels` for the scan anchor. Visit coordinates are
-        coordinate-wise medians for ``'median'`` and centroids otherwise.
+        Anchor used to detect stops. See :func:`infostop_labels`.
     complete_output : bool, default False
         If True, include additional summary statistics in output.
     passthrough_cols : list, optional
@@ -176,7 +175,9 @@ def infostop(
     Returns
     -------
     pd.DataFrame
-        One row per visit, including its ``location_cluster``.
+        One row per visit, including its ``location_cluster``. The reported
+        coordinates are those of the visit's medoid, the observed ping with
+        the smallest total distance to the other pings in the visit.
 
     Raises
     ------
@@ -206,7 +207,7 @@ def infostop(
     return utils.summarize_stops(
         data,
         labels['cluster'],
-        method='median' if method == 'median' else 'centroid',
+        method='medoid',
         complete_output=complete_output,
         passthrough_cols=passthrough_cols,
         keep_col_names=keep_col_names,
