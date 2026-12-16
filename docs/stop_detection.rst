@@ -163,23 +163,18 @@ This algorithm has the following parameters:
 
 Distances use projected coordinate units or meters for longitude and latitude.
 
-This implementation computes longitude medians without antimeridian wrapping
-and builds a separate network for each user.
-
-When attributing visits to places of interest such as buildings, use
-``location_cluster`` as ``cluster_label`` rather than ``cluster``. All visits to a
-recurring location then share one building, so a visit whose pings fall outside
-the polygon still takes the building of the location's other visits. Pings outside
-every location (``location_cluster == -1``) are ignored. With a ``user_id`` column,
-each user's location clusters are attributed separately.
+Infostop produces a label for clusters of stops aggregated in its second stage,
+these are canonically stored in the column ``location_cluster``. Use this column
+when applying visit attribution to increase the accuracy of the detected locations
+by considering other nearby clustered stops.
 
 .. code-block:: python
 
    from nomad.visit_attribution.visit_attribution import point_in_polygon
 
-   traj = traj.join(infostop_labels(traj, r1=20, r2=30, return_location_clusters=True, traj_cols=tc))
-   traj['building_id'] = point_in_polygon(
-       traj, buildings, method='majority', cluster_label='location_cluster',
+   stops = infostop(traj, r1=20, r2=30, traj_cols=tc)
+   stops['location_id'] = point_in_polygon(
+       stops, buildings, method='majority', cluster_label='location_cluster',
        location_id='building_id', data_crs='EPSG:3857', traj_cols=tc,
    )
 
