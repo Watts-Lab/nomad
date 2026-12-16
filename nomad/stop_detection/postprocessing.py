@@ -43,8 +43,7 @@ def _merge_stops_from_agg(
     """
     Merge a chronological single-user stop table or return its relabeling.
 
-    Stops with a merge label of -1, "-1", or a missing value each form a
-    separate visit. Relabeling maps each input stop's cluster to its visit.
+    Each stop with a missing location, -1, or "-1" forms its own visit. Relabeling maps each input stop's cluster to its visit.
     """
     start_col = traj_cols[t_key]
     end_t_key = 'end_datetime' if use_datetime else 'end_timestamp'
@@ -135,8 +134,8 @@ def merge_stops(
         location is handled. ``'break'`` keeps the stops separate; ``'ignore'``
         merges them across the noise when the gap is within ``time_thresh``.
         Pings with location label -1, "-1", or a missing value get the cluster
-        label -1 in the output. In stop tables, each row with merge
-        label -1, "-1", or a missing value keeps its own visit and merge label.
+        label -1 in the output. In stop tables, each stop with a missing location,
+        -1, or "-1" forms its own visit.
     method : {'grid_based', 'custom'}, default 'grid_based'
         Stop-detection method used for a location-labeled ping table. This is
         ignored when ``data`` is a stop table.

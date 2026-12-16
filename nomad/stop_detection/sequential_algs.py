@@ -24,7 +24,7 @@ def detect_stops_labels(
     Scan a trajectory and assign each point to a stop cluster index or -1 for noise.
     
     Uses a sliding window approach where points are grouped into stops based on:
-    - Spatial constraint: all points within delta_roam of first point in window
+    - Spatial constraint: each ping within delta_roam of the current stop anchor
     - Temporal constraint: no gaps > dt_max between consecutive points
     - Duration constraint: total duration >= dur_min
     
@@ -236,7 +236,7 @@ def detect_stops_per_user(
         Input trajectory containing a user identifier and the columns required
         by the stop-detection algorithm.
     delta_roam : float, default 100
-        Maximum spatial diameter for a stop, in projected units or meters
+        Maximum distance from a ping to the current stop anchor, in projected units or meters
         for longitude/latitude.
     dt_max : float, default 15.0
         Maximum allowed gap in minutes between consecutive pings in a stop.
@@ -253,9 +253,8 @@ def detect_stops_per_user(
     keep_col_names : bool, default True
         Whether to keep original column names in output.
     traj_cols : dict, optional
-        Canonical-to-actual column mappings, including 'user_id'. The default
-        user column is 'user_id'; map it here or through a keyword argument
-        if named differently.
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
     n_jobs : int, default 1
         Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False
@@ -325,7 +324,7 @@ def detect_stops_labels_per_user(
         Input trajectory containing a user identifier and the columns required
         by the stop-detection algorithm.
     delta_roam : float, default 100
-        Maximum spatial diameter for a stop, in projected units or meters
+        Maximum distance from a ping to the current stop anchor, in projected units or meters
         for longitude/latitude.
     dt_max : float, default 15.0
         Maximum allowed gap in minutes between consecutive pings in a stop.
@@ -335,9 +334,8 @@ def detect_stops_labels_per_user(
         Anchor point used by the stop-detection algorithm.
         See :func:`detect_stops_labels` for each option.
     traj_cols : dict, optional
-        Canonical-to-actual column mappings, including 'user_id'. The default
-        user column is 'user_id'; map it here or through a keyword argument
-        if named differently.
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
     n_jobs : int, default 1
         Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False
@@ -665,9 +663,8 @@ def lachesis_per_user(
     eps : float, optional
         DBSCAN neighborhood distance. Required when postprocessing='dbscan'.
     traj_cols : dict, optional
-        Canonical-to-actual column mappings, including 'user_id'. The default
-        user column is 'user_id'; map it here or through a keyword argument
-        if named differently.
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
     n_jobs : int, default 1
         Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False
@@ -748,9 +745,8 @@ def lachesis_labels_per_user(
     dur_min : float, default 5
         Minimum duration in minutes for a stop.
     traj_cols : dict, optional
-        Canonical-to-actual column mappings, including 'user_id'. The default
-        user column is 'user_id'; map it here or through a keyword argument
-        if named differently.
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
     return_anchors : bool, default False
         Whether to return anchor_time alongside cluster labels. See
         :func:`lachesis_labels` for the anchor definition.
@@ -992,9 +988,8 @@ def grid_based_per_user(
         Columns to retain per stop. The user identifier is retained
         automatically.
     traj_cols : dict, optional
-        Canonical-to-actual column mappings, including 'user_id'. The default
-        user column is 'user_id'; map it here or through a keyword argument
-        if named differently.
+        Mapping for 'timestamp', 'datetime', or 'location_id'.
+        Use 'user_id' to map a differently named user column.
     n_jobs : int, default 1
         Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False
@@ -1070,9 +1065,8 @@ def grid_based_labels_per_user(
     dur_min : float, default 0
         Minimum duration in minutes for a stop.
     traj_cols : dict, optional
-        Canonical-to-actual column mappings, including 'user_id'. The default
-        user column is 'user_id'; map it here or through a keyword argument
-        if named differently.
+        Mapping for 'timestamp', 'datetime', or 'location_id'.
+        Use 'user_id' to map a differently named user column.
     n_jobs : int, default 1
         Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False

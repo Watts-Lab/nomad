@@ -1,4 +1,4 @@
-"""Infostop: sequential stops grouped into recurring locations with Infomap."""
+"""Infostop: sequential stop detection and clustering of stops with Infomap."""
 
 import geopandas as gpd
 import numpy as np
@@ -26,8 +26,8 @@ def infostop_labels(
     **kwargs
 ):
     """
-    Detect stops, cluster them into recurring locations with Infomap, and
-    label each ping with a visit index or -1 for noise.
+    Detect stops and cluster them with Infomap. Assign each ping a visit label
+    or -1 for noise.
 
     Parameters
     ----------
@@ -45,7 +45,7 @@ def infostop_labels(
         Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', 'datetime',
         or 'location_cluster'.
     return_location_clusters : bool, default False
-        Also return each ping's recurring location as ``location_cluster``.
+        Also return the cluster of stops to which each ping belongs.
     seed : int, default 123
         Infomap random seed.
     num_trials : int, default 50
@@ -64,8 +64,9 @@ def infostop_labels(
     Returns
     -------
     pd.Series or pd.DataFrame
-        Visit labels, or labels with aligned ``location_cluster``. Separate
-        visits can share a location cluster.
+        Visit labels aligned with ``data.index``. When both columns are returned,
+        ``cluster`` identifies a cluster of pings and ``location_cluster``
+        identifies a cluster of stops.
 
     Notes
     -----
@@ -268,9 +269,9 @@ def infostop_per_user(
     keep_col_names : bool, default True
         Whether to keep original column names in output.
     traj_cols : dict, optional
-        Canonical-to-actual column mappings, including 'user_id'. The default
-        user column is 'user_id'; map it here or through a keyword argument
-        if named differently.
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'location_cluster' to name the cluster of stops.
+        Use 'user_id' to map a differently named user column.
     merge_stop_method : {'break', 'ignore'}, default 'break'
         Whether noise pings split visits or are ignored when merging events
         at the same location. Ignored noise pings keep the label -1.
@@ -360,9 +361,9 @@ def infostop_labels_per_user(
     dt_max : float, default 60
         Maximum allowed gap in minutes between consecutive pings in a stop.
     traj_cols : dict, optional
-        Canonical-to-actual column mappings, including 'user_id'. The default
-        user column is 'user_id'; map it here or through a keyword argument
-        if named differently.
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'location_cluster' to name the cluster of stops.
+        Use 'user_id' to map a differently named user column.
     return_location_clusters : bool, default False
         Whether to return location_cluster alongside visit labels.
     merge_stop_method : {'break', 'ignore'}, default 'break'
@@ -381,7 +382,7 @@ def infostop_labels_per_user(
     Returns
     -------
     pd.Series or pd.DataFrame
-        Cluster labels aligned with data.index. Labels are local to each user;
+        Visit labels aligned with ``data.index``. Labels are local to each user;
         noise pings have label -1.
         If return_location_clusters=True, include a location_cluster column.
 

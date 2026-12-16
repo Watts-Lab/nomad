@@ -564,24 +564,24 @@ def detect_locations(
     **kwargs
 ):
     """
-    Assign recurring-location IDs to coordinate points.
+    Cluster stops by their coordinates and return a cluster label for each stop.
 
     Parameters
     ----------
     data : pd.DataFrame
-        Coordinate points or stop rows with x/y or longitude/latitude columns.
+        Stop table with x/y or longitude/latitude columns.
     epsilon : float, default 100
-        Maximum distance between neighboring rows. Units match projected
+        Maximum distance between neighboring stops. Units match projected
         coordinates or are meters for longitude/latitude coordinates.
     min_pts : int, default 1
-        Minimum number of stops required to form a location
+        DBSCAN core threshold: minimum number of stops within ``epsilon``
+        of a stop, including the stop itself.
     return_locations : bool, default False
         If True, also return a GeoDataFrame summarizing each location. Location
         summaries currently require projected x/y coordinates.
     method : {'dbscan', 'infomap', 'custom'}, default 'dbscan'
-        Location-detection method. ``'infomap'`` is Infostop's clustering:
-        rows within ``epsilon`` are linked, and Infomap splits that network
-        into locations; ``min_pts`` is ignored.
+        With ``'infomap'``, stops within ``epsilon`` are linked and Infomap
+        clusters the resulting network. Only DBSCAN uses ``min_pts``.
     algorithm : callable, optional
         Location-detection callable required when ``method='custom'``. It must
         return one label per input row.
@@ -598,14 +598,14 @@ def detect_locations(
     Returns
     -------
     pd.Series or tuple of (pd.Series, gpd.GeoDataFrame)
-        Location IDs aligned with ``data.index`` and, when requested, location
+        Stop cluster labels aligned with ``data.index`` and, when requested, location
         centers, extents, and row counts.
 
     Notes
     -----
     Infomap labels default to ``location_cluster``. DBSCAN and custom labels
     default to ``location_id``.
-    Each noise row is retained as its own nonnegative location.
+    Each stop labeled as noise receives its own cluster label.
     """
     if isinstance(data, gpd.GeoDataFrame):
         raise NotImplementedError("GeoDataFrame location clustering is not implemented")

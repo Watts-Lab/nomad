@@ -335,9 +335,8 @@ def ta_dbscan_per_user(
         Columns to retain per stop. The user identifier is retained
         automatically.
     traj_cols : dict, optional
-        Canonical-to-actual column mappings, including 'user_id'. The default
-        user column is 'user_id'; map it here or through a keyword argument
-        if named differently.
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
     n_jobs : int, default 1
         Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False
@@ -419,9 +418,8 @@ def ta_dbscan_labels_per_user(
     remove_overlaps : bool, default True
         Whether to split overlapping clusters and reassign border pings.
     traj_cols : dict, optional
-        Canonical-to-actual column mappings, including 'user_id'. The default
-        user column is 'user_id'; map it here or through a keyword argument
-        if named differently.
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
     n_jobs : int, default 1
         Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False
@@ -766,9 +764,8 @@ def dbstop_per_user(
     keep_col_names : bool, default True
         Whether to keep original column names in output.
     traj_cols : dict, optional
-        Canonical-to-actual column mappings, including 'user_id'. The default
-        user column is 'user_id'; map it here or through a keyword argument
-        if named differently.
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
     n_jobs : int, default 1
         Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False
@@ -848,9 +845,8 @@ def dbstop_labels_per_user(
         Whether to return core labels and promotion times alongside cluster
         labels. See the single-user function for their meaning.
     traj_cols : dict, optional
-        Canonical-to-actual column mappings, including 'user_id'. The default
-        user column is 'user_id'; map it here or through a keyword argument
-        if named differently.
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
     n_jobs : int, default 1
         Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False
@@ -1280,9 +1276,8 @@ def seqscan_per_user(
     keep_col_names : bool, default True
         Whether to keep original column names in output.
     traj_cols : dict, optional
-        Canonical-to-actual column mappings, including 'user_id'. The default
-        user column is 'user_id'; map it here or through a keyword argument
-        if named differently.
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
     n_jobs : int, default 1
         Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False
@@ -1365,9 +1360,8 @@ def seqscan_labels_per_user(
         Whether to return core labels and promotion times alongside cluster
         labels. See the single-user function for their meaning.
     traj_cols : dict, optional
-        Canonical-to-actual column mappings, including 'user_id'. The default
-        user column is 'user_id'; map it here or through a keyword argument
-        if named differently.
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
     back_merge : bool, default False
         Whether to merge a new cluster with the previous cluster when they
         share neighboring core pings.
@@ -2308,9 +2302,8 @@ def st_hdbscan_per_user(
         Columns to retain per stop. The user identifier is retained
         automatically.
     traj_cols : dict, optional
-        Canonical-to-actual column mappings, including 'user_id'. The default
-        user column is 'user_id'; map it here or through a keyword argument
-        if named differently.
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
     n_jobs : int, default 1
         Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False
@@ -2395,9 +2388,8 @@ def hdbscan_labels_per_user(
         Whether to return core labels and promotion times alongside cluster
         labels. See the single-user function for their meaning.
     traj_cols : dict, optional
-        Canonical-to-actual column mappings, including 'user_id'. The default
-        user column is 'user_id'; map it here or through a keyword argument
-        if named differently.
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
     n_jobs : int, default 1
         Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False
