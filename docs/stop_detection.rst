@@ -166,15 +166,20 @@ Distances use projected coordinate units or meters for longitude and latitude.
 This implementation computes longitude medians without antimeridian wrapping
 and builds a separate network for each user.
 
-To give location clusters real-world meaning, map them to your own polygons (e.g. building footprints). Each cluster takes the polygon that most of its stops fall in; clusters outside every polygon get a missing ``location_id``.
+When attributing visits to places of interest such as buildings, use
+``location_cluster`` as ``cluster_label`` rather than ``cluster``. All visits to a
+recurring location then share one building, so a visit whose pings fall outside
+the polygon still takes the building of the location's other visits. Pings outside
+every location (``location_cluster == -1``) are ignored. With a ``user_id`` column,
+each user's location clusters are attributed separately.
 
 .. code-block:: python
 
    from nomad.visit_attribution.visit_attribution import point_in_polygon
 
-   stops = infostop(traj, r1=20, r2=30, traj_cols=tc)
-   stops['location_id'] = point_in_polygon(
-       stops, buildings, method='majority', cluster_label='location_cluster',
+   traj = traj.join(infostop_labels(traj, r1=20, r2=30, return_location_clusters=True, traj_cols=tc))
+   traj['building_id'] = point_in_polygon(
+       traj, buildings, method='majority', cluster_label='location_cluster',
        location_id='building_id', data_crs='EPSG:3857', traj_cols=tc,
    )
 

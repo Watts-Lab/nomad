@@ -57,6 +57,8 @@ def point_in_polygon(data, poi_table, method='centroid', data_crs=None, max_dist
     # check if it is stop table
     coord_key1, coord_key2, use_lon_lat = loader._fallback_spatial_cols(data.columns, traj_cols, kwargs)   
     traj_cols_outer = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
+    # Clusters are grouped by user when a user_id column is present.
+    user_key = [traj_cols_outer['user_id']] if traj_cols_outer['user_id'] in data.columns else []
     
     end_col_present = loader._has_end_cols(data.columns, traj_cols_outer)
     duration_col_present = loader._has_duration_cols(data.columns, traj_cols_outer)
@@ -80,8 +82,9 @@ def point_in_polygon(data, poi_table, method='centroid', data_crs=None, max_dist
         if method == 'centroid':
             return location
 
-        major = _majority_location(location, data[cluster_label])
-        return data[[cluster_label]].join(major, on=cluster_label)[location.name]
+        keys = user_key + [cluster_label]
+        major = _majority_location(location, data[keys])
+        return data[keys].join(major, on=keys)[location.name]
 
     else:
         # is labeled pings
@@ -93,6 +96,7 @@ def point_in_polygon(data, poi_table, method='centroid', data_crs=None, max_dist
             else:
                 raise ValueError(f"Argument `cluster_label` is required for visit attribution of labeled pings.")
 
+        keys = user_key + [cluster_label]
         loc_col = location_id if location_id is not None else "location_id"
         clustered_pings = data.loc[data[cluster_label] != -1].copy()
         if method=='majority': 
@@ -109,17 +113,17 @@ def point_in_polygon(data, poi_table, method='centroid', data_crs=None, max_dist
                 loc_col = location.name
                 clustered_pings = clustered_pings.join(location)
             
-            major = _majority_location(clustered_pings[loc_col], clustered_pings[cluster_label])
+            major = _majority_location(clustered_pings[loc_col], clustered_pings[keys])
 
-            return data[[cluster_label]].join(major, on=cluster_label)[loc_col]
+            return data[keys].join(major, on=keys)[loc_col]
             
         elif method=='centroid': # should be medoid?
             
             if use_lon_lat:
                 warnings.warn("Spherical ('longitude', 'latitude') coordinates were passed. Centroids will not agree with geodetic distances")              
-                centr_data = clustered_pings.groupby(cluster_label).agg({traj_cols_outer['longitude']:'mean', traj_cols_outer['latitude']:'mean'})
+                centr_data = clustered_pings.groupby(keys).agg({traj_cols_outer['longitude']:'mean', traj_cols_outer['latitude']:'mean'})
             else:
-                centr_data = clustered_pings.groupby(cluster_label).agg({traj_cols_outer['x']:'mean', traj_cols_outer['y']:'mean'})
+                centr_data = clustered_pings.groupby(keys).agg({traj_cols_outer['x']:'mean', traj_cols_outer['y']:'mean'})
 
             location = poi_map(
                 data=centr_data,
@@ -131,16 +135,19 @@ def point_in_polygon(data, poi_table, method='centroid', data_crs=None, max_dist
                 **kwargs)
             loc_col = location.name
             
-            return data[[cluster_label]].join(location, on=cluster_label)[loc_col]
+            return data[keys].join(location, on=keys)[loc_col]
 
         else:
             raise ValueError(f"Method {method} not among implemented methods: `centroid' and `majority'")
 
     return None
     
-def _majority_location(locations, clusters):
-    """Most frequent non-missing location per cluster (None if a cluster has none)."""
-    return locations.groupby(clusters).agg(
+def _majority_location(locations, keys):
+    """
+    Most frequent non-missing location per cluster (None if a cluster has none).
+    `keys` holds the cluster label column and, when present, the user column.
+    """
+    return locations.groupby([keys[col] for col in keys]).agg(
         lambda x: x.mode().iloc[0] if not x.mode().empty else None)
 
 

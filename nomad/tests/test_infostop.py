@@ -1,9 +1,12 @@
+import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pytest
+from shapely.geometry import box
 
 from nomad.stop_detection.infostop import infostop, infostop_labels, infostop_labels_per_user
 from nomad.stop_detection.sequential_algs import detect_stops_labels
+from nomad.visit_attribution.visit_attribution import point_in_polygon
 
 
 @pytest.fixture
@@ -177,9 +180,6 @@ def test_median_scan_does_not_rescan_failed_event():
 
 @pytest.fixture
 def buildings():
-    import geopandas as gpd
-    from shapely.geometry import box
-
     return gpd.GeoDataFrame(
         {"building_id": ["home", "work"]},
         geometry=[box(-5, -5, 5, 5), box(95, -5, 105, 5)],
@@ -188,8 +188,6 @@ def buildings():
 
 
 def test_majority_maps_stop_clusters_to_polygons(buildings):
-    from nomad.visit_attribution.visit_attribution import point_in_polygon
-
     # Cluster 0 has two stops in "home" and one outside; cluster 1 falls in no polygon.
     stops = pd.DataFrame({
         "x": [0., 1., 50., 300.],
@@ -211,8 +209,6 @@ def test_majority_maps_stop_clusters_to_polygons(buildings):
 
 
 def test_infostop_location_clusters_map_to_buildings(home_work_home, buildings):
-    from nomad.visit_attribution.visit_attribution import point_in_polygon
-
     stops = infostop(home_work_home, r1=5, r2=10, complete_output=True)
     location = point_in_polygon(
         stops, buildings, method="majority", cluster_label="location_cluster",
@@ -220,3 +216,30 @@ def test_infostop_location_clusters_map_to_buildings(home_work_home, buildings):
     )
 
     assert location.tolist() == ["home", "work", "home"]
+
+
+def test_location_cluster_attributes_visit_outside_polygon(home_work_home, buildings):
+    # The second home visit lands just outside the home polygon.
+    home_work_home["x"] = [0., 0., 100., 100., 6., 6.]
+    pings = home_work_home.join(infostop_labels(home_work_home, r1=5, r2=10, return_location_clusters=True))
+    location = point_in_polygon(
+        pings, buildings, method="majority", cluster_label="location_cluster",
+        location_id="building_id", data_crs="EPSG:3857",
+    )
+
+    assert location.tolist() == ["home", "home", "work", "work", "home", "home"]
+
+
+@pytest.mark.parametrize("method", ["majority", "centroid"])
+def test_location_clusters_are_attributed_per_user(home_work_home, buildings, method):
+    # Both users' first location is location_cluster 0: home for u1, work for u2.
+    u1 = home_work_home.assign(user_id="u1")
+    u2 = home_work_home.assign(user_id="u2", x=[100., 100., 0., 0., 100., 100.])
+    pings = pd.concat([u1, u2], ignore_index=True)
+    pings = pings.join(infostop_labels_per_user(pings, r1=5, r2=10, return_location_clusters=True))
+    location = point_in_polygon(
+        pings, buildings, method=method, cluster_label="location_cluster",
+        location_id="building_id", data_crs="EPSG:3857",
+    )
+
+    assert location.tolist() == ["home"] * 2 + ["work"] * 2 + ["home"] * 2 + ["work"] * 2 + ["home"] * 2 + ["work"] * 2

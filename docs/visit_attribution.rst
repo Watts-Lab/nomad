@@ -28,3 +28,5 @@ weighted by the larger number of rows sharing either coordinate, and Infomap
 splits that network into locations. Rows with no neighbor get their own location.
 
 For trajectory stop detection using Infomap, see :ref:`infostop`.
+To attribute Infostop visits to buildings, use ``location_cluster`` as ``cluster_label``
+in ``point_in_polygon(method='majority')``; see :ref:`infostop`.
