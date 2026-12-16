@@ -962,6 +962,27 @@ def test_sequential_noise_tolerance_reconsiders_outliers_after_gap():
     assert labels.tolist() == [0, 0, 1, 1, -1]
 
 
+def test_sequential_noise_tolerance_centroid_count_after_skip():
+    # After skipping 120, the mean of 0 and 90 is 45, so 140 is in range.
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900],
+        "x": [0.0, 120.0, 90.0, 140.0],
+        "y": 0.0,
+    })
+    labels = detect_stops_labels(data, method="centroid", max_distance_threshold=150)
+    assert labels.tolist() == [0, -1, 0, 0]
+
+
+def test_sequential_noise_tolerance_retries_short_candidate():
+    data = pd.DataFrame({
+        "timestamp": [0, 60, 240, 360],
+        "x": [0.0, 80.0, 160.0, 160.0],
+        "y": 0.0,
+    })
+    labels = detect_stops_labels(data, max_distance_threshold=150)
+    assert labels.tolist() == [-1, 0, 0, 0]
+
+
 def test_sequential_noise_tolerance_duration():
     data = pd.DataFrame({
         "timestamp": [0, 60, 300, 540],
