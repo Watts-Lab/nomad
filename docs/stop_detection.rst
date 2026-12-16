@@ -137,3 +137,40 @@ This algorithm has the following parameters, which determine the size of the res
    :width: 80%
 
    Lachesis stops. See the :doc:`full example <source/lachesis_demo>`.
+
+.. _infostop:
+
+Infostop
+========
+
+Infostop is a sequential algorithm followed by a network clustering step.
+It first detects stops with ``detect_stops_labels``. Consecutive pings
+within ``r1`` of the candidate stop's anchor point can form a stop. Stops whose
+centroids are within ``r2`` of each other are linked in a network, and Infomap
+clusters that network into recurring locations. Separate visits to the same
+place share a ``location_cluster``.
+
+This algorithm has the following parameters:
+
+* ``r1``: Maximum distance from a ping to the anchor point of the candidate stop.
+* ``r2``: Maximum distance between stop centroids for an Infomap graph edge.
+* ``method``: Anchor point that defines the circular containment area in the
+  first stage. Use ``'first'`` for the first ping, ``'centroid'`` for the running
+  coordinate-wise mean, or ``'median'`` (the default) for the running
+  coordinate-wise median.
+* ``dur_min``: Minimum stop duration in minutes.
+* ``dt_max``: Maximum time gap permitted between consecutive pings in a visit in minutes.
+
+Distances use projected coordinate units or meters for longitude and latitude.
+
+This implementation computes longitude medians without antimeridian wrapping
+and builds a separate network for each user.
+
+**Source:** Aslak, U., & Alessandretti, L. (2020). Infostop: Scalable stop-location detection in multi-user mobility data. *arXiv:2003.14370*.
+
+.. figure:: _static/stop_detection/infostop_demo.png
+   :target: source/infostop_demo.html
+   :align: center
+   :width: 80%
+
+   Infostop stops, colored by location cluster. See the :doc:`full example <source/infostop_demo>`.

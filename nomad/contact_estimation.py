@@ -144,9 +144,9 @@ def estimate_contacts(
     traj_cols = loader._parse_traj_cols(stops.columns, traj_cols, kwargs, warn=False)
     loader._has_user_cols(stops.columns, traj_cols)
 
-    start_key = "start_datetime" if use_datetime else "start_timestamp"
-    end_key = "end_datetime" if use_datetime else "end_timestamp"
-    traj_cols[start_key] = traj_cols[t_key]
+    start_t_key = "start_datetime" if use_datetime else "start_timestamp"
+    end_t_key = "end_datetime" if use_datetime else "end_timestamp"
+    traj_cols[start_t_key] = traj_cols[t_key]
 
     if distance_threshold is None:
         if traj_cols["location_id"] not in stops.columns:
@@ -158,8 +158,8 @@ def estimate_contacts(
                 "Exact-location contact estimation requires non-missing location_id values."
             )
 
-    if traj_cols[end_key] in stops.columns:
-        end_time = stops[traj_cols[end_key]]
+    if traj_cols[end_t_key] in stops.columns:
+        end_time = stops[traj_cols[end_t_key]]
     elif loader._has_duration_cols(stops.columns, traj_cols):
         if use_datetime:
             end_time = stops[traj_cols[t_key]] + pd.to_timedelta(
@@ -171,9 +171,9 @@ def estimate_contacts(
     else:
         raise ValueError("Contact estimation requires an end time or duration column.")
 
-    output_cols = ["user_id_1", "user_id_2", traj_cols[start_key], "duration"]
+    output_cols = ["user_id_1", "user_id_2", traj_cols[start_t_key], "duration"]
     if complete_output:
-        output_cols.append(traj_cols[end_key])
+        output_cols.append(traj_cols[end_t_key])
         if distance_threshold is None:
             output_cols.append(traj_cols["location_id"])
         else:
@@ -244,11 +244,11 @@ def estimate_contacts(
     output = {
         "user_id_1": users[stop_1],
         "user_id_2": users[stop_2],
-        traj_cols[start_key]: contact_start,
+        traj_cols[start_t_key]: contact_start,
         "duration": (duration // 60).astype(int),
     }
     if complete_output:
-        output[traj_cols[end_key]] = contact_end
+        output[traj_cols[end_t_key]] = contact_end
         if distance_threshold is None:
             output[traj_cols["location_id"]] = stops[traj_cols["location_id"]].iloc[stop_1].reset_index(drop=True)
         else:

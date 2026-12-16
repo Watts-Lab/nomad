@@ -1,3 +1,5 @@
+from bisect import insort
+
 import geopandas as gpd
 import numpy as np
 import pandas as pd
@@ -22,7 +24,7 @@ def detect_stops_labels(
     Scan a trajectory and assign each point to a stop cluster index or -1 for noise.
     
     Uses a sliding window approach where points are grouped into stops based on:
-    - Spatial constraint: all points within delta_roam of first point in window
+    - Spatial constraint: each ping within delta_roam of the current stop anchor
     - Temporal constraint: no gaps > dt_max between consecutive points
     - Duration constraint: total duration >= dur_min
     
@@ -37,7 +39,9 @@ def detect_stops_labels(
     dur_min : float, default 5.0
         Minimum duration in minutes for a valid stop
     method : str, default 'sliding'
-        Method to use ('sliding' or 'centroid') for the anchor point of the active stop
+        Anchor point of the active stop: 'sliding' (first point), 'centroid'
+        (running mean) or 'median' (running median). As in Infostop, 'median'
+        resumes after a failed stop at the point that broke it, not the next one.
     traj_cols : dict, optional
         Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'
     **kwargs
@@ -63,12 +67,16 @@ def detect_stops_labels(
 
     if data.empty:
         return utils._get_empty_aux_df()
-    if method not in {"sliding", "centroid"}:
+    if method not in {"sliding", "centroid", "median"}:
         raise ValueError(f"Unknown method: {method}")
 
     # Extract coordinates and time
     coords = data[[traj_cols[coord_key1], traj_cols[coord_key2]]].to_numpy(dtype='float64')
-    times = to_timestamp(data[traj_cols[t_key]]) if use_datetime else data[traj_cols[t_key]]
+    if use_lon_lat:
+        coords = coords[:, ::-1]  # haversine helpers expect [lat, lon]
+    times = (
+        to_timestamp(data[traj_cols[t_key]]) if use_datetime else data[traj_cols[t_key]]
+    ).to_numpy(dtype='float64')
     
     # Initialize all labels as noise (-1)
     n = len(data)
@@ -79,12 +87,15 @@ def detect_stops_labels(
     while i < n:
         j = i + 1
         anchor_coords = coords[i]
-        start_time = times.iloc[i]
+        start_time = times[i]
+        if method == 'median':
+            # Sorted coordinates per axis keep the window median incremental.
+            sorted_coords = [[c] for c in coords[i]]
         
         # Slide window forward
         while j < n:
             # Check for temporal gap
-            time_gap = (times.iloc[j] - times.iloc[j-1]) / 60  # Convert to minutes
+            time_gap = (times[j] - times[j-1]) / 60  # Convert to minutes
             if time_gap > dt_max:
                 break
 
@@ -100,21 +111,24 @@ def detect_stops_labels(
             # Update centroid if using centroid method
             if method == 'centroid':
                 anchor_coords = ((j-i) * anchor_coords + coords[j]) / (j - i + 1)
+            elif method == 'median':
+                for axis_coords, c in zip(sorted_coords, coords[j]):
+                    insort(axis_coords, c)
+                mid = (j - i + 1) // 2
+                # v[mid] and v[~mid] coincide for odd lengths and are the middle pair otherwise.
+                anchor_coords = np.array([(v[mid] + v[~mid]) / 2 for v in sorted_coords])
             
             j += 1
         
         # Check if we have a valid stop (enough time spent)
-        time_spent = (times.iloc[j-1] - start_time) / 60  # Convert to minutes
+        time_spent = (times[j-1] - start_time) / 60  # Convert to minutes
         
         if time_spent >= dur_min:
             # Assign cluster label to all points in this stop
             labels[i:j] = cluster_id
             cluster_id += 1
-            # Move to the point that broke the stop
-            i = j
-        else:
-            # Not enough time spent, move to next point
-            i += 1
+        # Move to the point that broke the stop; other methods rescan a failed one
+        i = j if time_spent >= dur_min or method == 'median' else i + 1
     
     return pd.Series(labels, index=data.index, name='cluster')
 
@@ -147,7 +161,7 @@ def detect_stops(
     dur_min : float, default 5.0
         Minimum duration in minutes for a valid stop.
     method : str, default 'sliding'
-        Method to use ('sliding' currently supported).
+        Anchor point of the active stop: 'sliding', 'centroid' or 'median'.
     complete_output : bool, default False
         If True, include additional summary statistics in output.
     passthrough_cols : list, optional
@@ -214,43 +228,50 @@ def detect_stops_per_user(
     **kwargs
 ):
     """
-    Run detect_stops on each user separately, then concatenate results.
-    
+    Run :func:`detect_stops` separately for each user and concatenate results.
+
     Parameters
     ----------
-    data : pd.DataFrame or GeoDataFrame
-        Input trajectory with spatial and temporal columns.
+    data : pd.DataFrame or gpd.GeoDataFrame
+        Input trajectory containing a user identifier and the columns required
+        by the stop-detection algorithm.
     delta_roam : float, default 100
-        Maximum distance threshold in meters (for haversine) or map units (for euclidean).
+        Maximum distance from a ping to the current stop anchor, in projected units or meters
+        for longitude/latitude.
     dt_max : float, default 15.0
-        Maximum allowed gap in minutes between consecutive points in a stop.
+        Maximum allowed gap in minutes between consecutive pings in a stop.
     dur_min : float, default 5.0
-        Minimum duration in minutes for a valid stop.
-    method : str, default 'sliding'
-        Method to use ('sliding' currently supported).
+        Minimum duration in minutes for a stop.
+    method : {'sliding', 'centroid', 'median'}, default 'sliding'
+        Anchor point used by the stop-detection algorithm.
+        See :func:`detect_stops` for each option.
     complete_output : bool, default False
-        If True, include additional summary statistics in output.
-    passthrough_cols : list, optional
-        Columns to retain (and summarize/propagate) per stop.
+        Whether to include additional stop statistics in output.
+    passthrough_cols : list of str, optional
+        Columns to retain per stop. The user identifier is retained
+        automatically.
     keep_col_names : bool, default True
         Whether to keep original column names in output.
     traj_cols : dict, optional
         Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
     n_jobs : int, default 1
-        Number of parallel jobs to use. 1 means sequential processing.
+        Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False
-        Whether to show progress bar during processing.
+        Whether to show a progress bar.
     **kwargs
-        Passed along to column detection helper.
+        Additional arguments passed to :func:`detect_stops`, including column mappings.
 
     Returns
     -------
     pd.DataFrame
-        Concatenated stop table with stops from all users.
-        
+        Concatenated stop table with stops from all users. The user identifier
+        is retained, and the row index is reset.
+
     Raises
     ------
-    ValueError if 'user_id' not in traj_cols or missing from data.
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     passthrough_cols = [] if passthrough_cols is None else passthrough_cols
     traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
@@ -295,9 +316,43 @@ def detect_stops_labels_per_user(
     **kwargs
 ):
     """
-    Run detect_stops_labels on each user separately and concatenate labels.
+    Run :func:`detect_stops_labels` separately for each user and concatenate results.
 
-    Raises if 'user_id' not in traj_cols or missing from data.
+    Parameters
+    ----------
+    data : pd.DataFrame or gpd.GeoDataFrame
+        Input trajectory containing a user identifier and the columns required
+        by the stop-detection algorithm.
+    delta_roam : float, default 100
+        Maximum distance from a ping to the current stop anchor, in projected units or meters
+        for longitude/latitude.
+    dt_max : float, default 15.0
+        Maximum allowed gap in minutes between consecutive pings in a stop.
+    dur_min : float, default 5.0
+        Minimum duration in minutes for a stop.
+    method : {'sliding', 'centroid', 'median'}, default 'sliding'
+        Anchor point used by the stop-detection algorithm.
+        See :func:`detect_stops_labels` for each option.
+    traj_cols : dict, optional
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
+    n_jobs : int, default 1
+        Number of parallel jobs. 1 executes sequentially.
+    print_progress : bool, default False
+        Whether to show a progress bar.
+    **kwargs
+        Additional arguments passed to :func:`detect_stops_labels`, including column mappings.
+
+    Returns
+    -------
+    pd.Series
+        Cluster labels aligned with data.index. Labels are local to each user;
+        noise pings have label -1.
+
+    Raises
+    ------
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
     if 'user_id' not in traj_cols_temp or traj_cols_temp['user_id'] not in data.columns:
@@ -390,6 +445,8 @@ def lachesis_labels(
 
     metric = 'haversine' if use_lon_lat else 'euclidean'    
     coords = data[[traj_cols[coord_key1], traj_cols[coord_key2]]].to_numpy(dtype='float64')
+    if use_lon_lat:
+        coords = coords[:, ::-1]  # haversine helpers expect [lat, lon]
     
     # Parse if necessary
     time_series = to_timestamp(data[traj_cols[t_key]]) if use_datetime else data[traj_cols[t_key]]
@@ -464,7 +521,7 @@ def lachesis_labels(
             complete_output=True,
             traj_cols=traj_cols,
         )
-        location_col = traj_cols['location_id']
+        location_col = traj_cols['location_cluster']
         stop_table[location_col] = _detect_locations(
             stop_table,
             epsilon=eps,
@@ -478,7 +535,9 @@ def lachesis_labels(
             use_datetime=use_datetime,
             time_thresh=dt_max,
             return_relabeling=True,
+            merge_col=location_col,
         )
+        relabeling.loc[-1] = -1
         result = result.map(relabeling)
 
     if return_anchors:
@@ -580,44 +639,49 @@ def lachesis_per_user(
     **kwargs
 ):
     """
-    Run lachesis on each user separately, then concatenate results.
-    
+    Run :func:`lachesis` separately for each user and concatenate results.
+
     Parameters
     ----------
-    data : pd.DataFrame or GeoDataFrame
-        Input trajectory with spatial and temporal columns.
-    dt_max : int
+    data : pd.DataFrame or gpd.GeoDataFrame
+        Input trajectory containing a user identifier and the columns required
+        by the stop-detection algorithm.
+    dt_max : float
         Maximum allowed gap in minutes between consecutive pings in a stop.
     delta_roam : float
-        Maximum spatial diameter for a stop.
-    dur_min : int
-        Minimum duration in minutes for a valid stop.
+        Maximum spatial diameter for a stop, in projected units or meters
+        for longitude/latitude.
+    dur_min : float, default 5
+        Minimum duration in minutes for a stop.
     complete_output : bool, default False
-        If True, include additional summary statistics in output.
-    passthrough_cols : list, optional
-        Columns to retain (and summarize/propagate) per stop.
+        Whether to include additional stop statistics in output.
+    passthrough_cols : list of str, optional
+        Columns to retain per stop. The user identifier is retained
+        automatically.
     postprocessing : {None, 'dbscan'}, optional
         Optional stop postprocessing method applied separately to each user.
     eps : float, optional
-        DBSCAN neighborhood distance. Required when
-        ``postprocessing='dbscan'``.
+        DBSCAN neighborhood distance. Required when postprocessing='dbscan'.
     traj_cols : dict, optional
         Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
     n_jobs : int, default 1
-        Number of parallel jobs to use. 1 means sequential processing.
+        Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False
-        Whether to show progress bar during processing.
+        Whether to show a progress bar.
     **kwargs
-        Passed along to column detection helper.
-        
+        Additional arguments passed to :func:`lachesis`, including column mappings.
+
     Returns
     -------
     pd.DataFrame
-        Concatenated stop table with stops from all users.
-        
+        Concatenated stop table with stops from all users. The user identifier
+        is retained, and the row index is reset.
+
     Raises
     ------
-    ValueError if 'user_id' not in traj_cols or missing from data.
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     passthrough_cols = [] if passthrough_cols is None else passthrough_cols
     traj_cols_temp = loader._parse_traj_cols(
@@ -666,9 +730,48 @@ def lachesis_labels_per_user(
     **kwargs
 ):
     """
-    Run lachesis_labels on each user separately and concatenate labels.
+    Run :func:`lachesis_labels` separately for each user and concatenate results.
 
-    Raises if 'user_id' not in traj_cols or missing from data.
+    Parameters
+    ----------
+    data : pd.DataFrame or gpd.GeoDataFrame
+        Input trajectory containing a user identifier and the columns required
+        by the stop-detection algorithm.
+    dt_max : float
+        Maximum allowed gap in minutes between consecutive pings in a stop.
+    delta_roam : float
+        Maximum spatial diameter for a stop, in projected units or meters
+        for longitude/latitude.
+    dur_min : float, default 5
+        Minimum duration in minutes for a stop.
+    traj_cols : dict, optional
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
+    return_anchors : bool, default False
+        Whether to return anchor_time alongside cluster labels. See
+        :func:`lachesis_labels` for the anchor definition.
+    postprocessing : {None, 'dbscan'}, optional
+        Optional stop postprocessing method applied separately to each user.
+    eps : float, optional
+        DBSCAN neighborhood distance. Required when postprocessing='dbscan'.
+    n_jobs : int, default 1
+        Number of parallel jobs. 1 executes sequentially.
+    print_progress : bool, default False
+        Whether to show a progress bar.
+    **kwargs
+        Additional arguments passed to :func:`lachesis_labels`, including column mappings.
+
+    Returns
+    -------
+    pd.Series or pd.DataFrame
+        Cluster labels aligned with data.index. Labels are local to each user;
+        noise pings have label -1.
+        If return_anchors=True, include an anchor_time column.
+
+    Raises
+    ------
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
     if 'user_id' not in traj_cols_temp or traj_cols_temp['user_id'] not in data.columns:
@@ -740,20 +843,20 @@ def grid_based_labels(data, time_thresh=np.inf, min_cluster_size=1, dur_min=0, t
         if any(x != first for x in arr[1:]):
             raise ValueError("grid_based cannot be run on multi-user data. Use grid_based_per_user instead.")
 
-    ts = to_timestamp(data[traj_cols[t_key]]) if use_datetime else data[traj_cols[t_key]]
-    loc = data[traj_cols['location_id']]
+    ts = (to_timestamp(data[traj_cols[t_key]]) if use_datetime else data[traj_cols[t_key]]).to_numpy()
+    loc = data[traj_cols['location_id']].to_numpy()
+    missing = pd.isna(loc)
         
-    labels = pd.Series(-1, index=data.index)
-    labels.name = 'cluster'
+    labels = np.full(len(data), -1)
     
     i= 0 # index to traverse data
     c = 0 # cluster label counter
     n = len(data)
 
     while i < n:
-        t_i, loc_i = ts.iloc[i], loc.iloc[i]
+        t_i, loc_i = ts[i], loc[i]
         
-        if pd.isna(loc.iloc[i]):
+        if missing[i]:
             i += 1
             continue
         
@@ -761,20 +864,20 @@ def grid_based_labels(data, time_thresh=np.inf, min_cluster_size=1, dur_min=0, t
         j = i + 1
         while j < n:
             if (
-                pd.isna(loc.iloc[j])
-                or loc.iloc[j] != loc_i
-                or ts.iloc[j] - ts.iloc[j - 1] > time_thresh * 60
+                missing[j]
+                or loc[j] != loc_i
+                or ts[j] - ts[j - 1] > time_thresh * 60
             ):
                 break
             j += 1
 
         if j - i >= min_cluster_size:
-            if (ts.iloc[j-1] - t_i) // 60 >= dur_min:
-                labels.iloc[i:j] = c
+            if (ts[j-1] - t_i) // 60 >= dur_min:
+                labels[i:j] = c
                 c += 1
         i = j
     
-    return labels
+    return pd.Series(labels, index=data.index, name='cluster')
 
 def grid_based(
     data,
@@ -867,8 +970,43 @@ def grid_based_per_user(
     **kwargs
 ):
     """
-    Run grid_based stop detection on each user separately, then concatenate results.
-    Raises an error if 'user_id' is not in traj_cols or kwargs.
+    Run :func:`grid_based` separately for each user and concatenate results.
+
+    Parameters
+    ----------
+    data : pd.DataFrame
+        Input ping table containing time, location, and user identifier columns.
+    time_thresh : float, default 120
+        Maximum allowed gap in minutes between consecutive pings in a stop.
+    min_cluster_size : int, default 2
+        Minimum number of pings in a stop.
+    dur_min : float, default 5
+        Minimum duration in minutes for a stop.
+    complete_output : bool, default False
+        Whether to include additional stop statistics in output.
+    passthrough_cols : list of str, optional
+        Columns to retain per stop. The user identifier is retained
+        automatically.
+    traj_cols : dict, optional
+        Mapping for 'timestamp', 'datetime', or 'location_id'.
+        Use 'user_id' to map a differently named user column.
+    n_jobs : int, default 1
+        Number of parallel jobs. 1 executes sequentially.
+    print_progress : bool, default False
+        Whether to show a progress bar.
+    **kwargs
+        Additional arguments passed to :func:`grid_based`, including column mappings.
+
+    Returns
+    -------
+    pd.DataFrame
+        Concatenated stop table with stops from all users. The user identifier
+        is retained, and the row index is reset.
+
+    Raises
+    ------
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     passthrough_cols = [] if passthrough_cols is None else passthrough_cols
     # Parse user_id
@@ -914,9 +1052,38 @@ def grid_based_labels_per_user(
     **kwargs
 ):
     """
-    Run grid_based_labels on each user separately and concatenate labels.
+    Run :func:`grid_based_labels` separately for each user and concatenate results.
 
-    Raises if 'user_id' not in traj_cols or missing from data.
+    Parameters
+    ----------
+    data : pd.DataFrame
+        Input ping table containing time, location, and user identifier columns.
+    time_thresh : float, default inf
+        Maximum allowed gap in minutes between consecutive pings in a stop.
+    min_cluster_size : int, default 1
+        Minimum number of pings in a stop.
+    dur_min : float, default 0
+        Minimum duration in minutes for a stop.
+    traj_cols : dict, optional
+        Mapping for 'timestamp', 'datetime', or 'location_id'.
+        Use 'user_id' to map a differently named user column.
+    n_jobs : int, default 1
+        Number of parallel jobs. 1 executes sequentially.
+    print_progress : bool, default False
+        Whether to show a progress bar.
+    **kwargs
+        Additional arguments passed to :func:`grid_based_labels`, including column mappings.
+
+    Returns
+    -------
+    pd.Series
+        Cluster labels aligned with data.index. Labels are local to each user;
+        noise pings have label -1.
+
+    Raises
+    ------
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
     if 'user_id' not in traj_cols_temp or traj_cols_temp['user_id'] not in data.columns:
