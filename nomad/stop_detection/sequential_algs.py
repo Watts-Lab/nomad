@@ -716,9 +716,8 @@ def soc_labels(
     the run. Without ``look_back``, the run only extends forward. Two
     consecutive pings are linked when the Eps-sequence of one core ping holds
     both; that core ping comes at or before them unless ``reach_back`` is set.
-    A stop is a maximal run of linked pings, trimmed to start and end at core
-    pings, so a core ping that no core ping links to its predecessor starts a
-    new stop.
+    A stop is a maximal run of linked pings holding at least one core ping, so
+    a core ping that no core ping links to its predecessor starts a new stop.
 
     Parameters
     ----------
@@ -737,7 +736,8 @@ def soc_labels(
         Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
     return_anchors : bool, default False
         Return the time of the most recent core ping of the stop at or before
-        each stop ping as ``anchor_time``. Core pings are their own anchor.
+        each stop ping as ``anchor_time``, or of the first core ping of the
+        stop for pings before it. Core pings are their own anchor.
     **kwargs
         Passed along to the column‐detection helper.
 
@@ -812,20 +812,21 @@ def soc_labels(
     if reach_back:
         linked |= np.minimum.accumulate(np.where(is_core, first, n)[::-1])[::-1][1:] <= idx[:-1]
 
-    # a stop is a run of linked pings, trimmed to its first and last core ping
+    # a stop is a run of linked pings holding at least one core ping
     run_id = pd.Series(np.concatenate([[0], np.cumsum(~linked)]))
-    core_pos = pd.Series(np.where(is_core, idx, np.nan))
-    run_cores = core_pos.groupby(run_id)
-    in_stop = (idx >= run_cores.transform('min')) & (idx <= run_cores.transform('max'))
+    in_stop = pd.Series(is_core).groupby(run_id).transform('any').to_numpy()
     labels = run_id.where(in_stop).rank(method='dense').sub(1).fillna(-1).astype(int).to_numpy()
 
     result = pd.Series(labels, index=data.index, name='cluster')
     if return_anchors:
+        # pings before the first core ping of a stop take that core ping
+        core_pos = pd.Series(np.where(is_core, idx, np.nan)).groupby(run_id)
+        anchor_pos = core_pos.ffill().fillna(core_pos.transform('min'))
         anchor_times = pd.Series(
-            data[traj_cols[t_key]].to_numpy()[core_pos.ffill().fillna(0).to_numpy(dtype=int)],
+            data[traj_cols[t_key]].to_numpy()[anchor_pos.fillna(0).to_numpy(dtype=int)],
             index=data.index,
             dtype=data[traj_cols[t_key]].dtype if use_datetime else 'Int64',
-        ).where(in_stop.to_numpy())
+        ).where(in_stop)
         return pd.DataFrame({"cluster": result, "anchor_time": anchor_times})
     return result
 

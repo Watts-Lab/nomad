@@ -855,16 +855,17 @@ def test_soc_stationary_then_move():
 def test_soc_look_back_controls_core_labeling():
     data = pd.DataFrame(
         {
-            "timestamp": [0, 60, 120, 180, 240],
-            "x": [0.0, 0.0, 0.0, 0.0, 10.0],
-            "y": [0.0] * 5,
+            "timestamp": [0, 60, 120, 180, 240, 300],
+            "x": [0.0, 0.6, 1.2, 1.8, 2.4, 10.0],
+            "y": [0.0] * 6,
         }
     )
 
-    # Pings 2 and 3 are core only through the pings behind them.
-    assert soc_labels(data, delta_roam=1, dur_min=2).tolist() == [0, 0, 0, 0, -1]
-    assert soc_labels(data, delta_roam=1, dur_min=2, look_back=False).tolist() == [0, 0, -1, -1, -1]
-    assert soc(data, delta_roam=1, dur_min=2, look_back=False)['duration'].tolist() == [1]
+    # A slow drift: each forward Eps-sequence holds only the next ping, so
+    # pings 1 to 3 are core only through the ping behind them.
+    assert soc_labels(data, delta_roam=1, dur_min=2).tolist() == [-1, 0, 0, 0, 0, -1]
+    assert soc_labels(data, delta_roam=1, dur_min=2, look_back=False).tolist() == [-1] * 6
+    assert soc(data, delta_roam=1, dur_min=2)['duration'].tolist() == [3]
 
 
 def test_soc_reachability_uses_any_covering_core():
@@ -890,8 +891,9 @@ def test_soc_reach_back_links_cores_through_backward_sequences():
         }
     )
 
-    # Ping 3 lies in the backward Eps-sequence of core ping 4.
-    assert soc_labels(data, delta_roam=1, dur_min=2).tolist() == [0, 0, 0, -1, 1, 1, -1]
+    # Ping 3 ends the forward Eps-sequence of core ping 0 and lies in the
+    # backward Eps-sequence of core ping 4.
+    assert soc_labels(data, delta_roam=1, dur_min=2).tolist() == [0, 0, 0, 0, 1, 1, -1]
     assert soc_labels(data, delta_roam=1, dur_min=2, reach_back=True).tolist() == [0, 0, 0, 0, 0, 0, -1]
     assert len(soc(data, delta_roam=1, dur_min=2, reach_back=True)) == 1
 
@@ -910,7 +912,7 @@ def test_soc_isolated_pings_are_not_core_despite_long_gaps():
     assert labels.tolist() == [-1, -1, -1, -1]
 
 
-def test_soc_prunes_trailing_reachable_pings():
+def test_soc_keeps_trailing_reachable_pings():
     data = pd.DataFrame(
         {
             "timestamp": [0, 100, 130, 160, 190],
@@ -921,7 +923,7 @@ def test_soc_prunes_trailing_reachable_pings():
 
     labels = soc_labels(data, delta_roam=1, dur_min=2)
 
-    assert labels.tolist() == [0, 0, 0, -1, -1]
+    assert labels.tolist() == [0, 0, 0, 0, -1]
 
 
 def test_soc_reachability_uses_immediately_preceding_core():
@@ -936,7 +938,7 @@ def test_soc_reachability_uses_immediately_preceding_core():
 
     labels = soc_labels(data, delta_roam=1, dur_min=2)
 
-    assert labels.tolist() == [0, 0, 0, -1, 1, 1, -1]
+    assert labels.tolist() == [0, 0, 0, 0, 1, 1, -1]
 
 
 def test_soc_adjacent_core_pings_outside_circle_split_stops():
@@ -1906,9 +1908,10 @@ def _soc_reference(data, radius, duration, look_back=True, reach_back=False):
         run_cores = np.flatnonzero(core & (run == run_id))
         if len(run_cores):
             cluster += 1
-            for position in range(run_cores[0], run_cores[-1] + 1):
+            for position in np.flatnonzero(run == run_id):
                 labels[position] = cluster
-                anchors[position] = run_cores[run_cores <= position][-1]
+                earlier = run_cores[run_cores <= position]
+                anchors[position] = earlier[-1] if len(earlier) else run_cores[0]
     return labels, anchors, core
 
 
