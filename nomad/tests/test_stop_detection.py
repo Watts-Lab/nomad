@@ -983,6 +983,17 @@ def test_sequential_noise_tolerance_retries_short_candidate():
     assert labels.tolist() == [-1, 0, 0, 0]
 
 
+def test_sequential_noise_tolerance_retries_skipped_ping():
+    # The first candidate is too short. Its skipped ping starts a valid stop.
+    data = pd.DataFrame({
+        "timestamp": [0, 60, 120, 240, 360],
+        "x": [0.0, 120.0, 0.0, 200.0, 120.0],
+        "y": 0.0,
+    })
+    labels = detect_stops_labels(data, max_distance_threshold=150)
+    assert labels.tolist() == [-1, 0, -1, 0, 0]
+
+
 def test_sequential_noise_tolerance_duration():
     data = pd.DataFrame({
         "timestamp": [0, 60, 300, 540],

@@ -89,7 +89,6 @@ def detect_stops_labels(
         anchor_coords = coords[i]
         start_time = times.iloc[i]
         k = 0  # Number of skipped pings in this window
-        labels[i] = cluster_id  # Tentative until the duration check
         
         # Slide window forward
         while j < n:
@@ -106,6 +105,7 @@ def detect_stops_labels(
             # Check if moved beyond distance threshold
             if dist > delta_roam:
                 if max_distance_threshold is not None and dist <= max_distance_threshold:
+                    labels[j] = -2  # Skipped only for this candidate
                     k += 1
                     j += 1
                     continue
@@ -115,20 +115,24 @@ def detect_stops_labels(
             if method == 'centroid':
                 anchor_coords = ((j - i - k) * anchor_coords + coords[j]) / (j - i - k + 1)
 
-            labels[j] = cluster_id
             j += 1
 
         # Reconsider trailing noise without removing gaps inside the stop.
-        while labels[j - 1] == -1:
+        while labels[j - 1] == -2:
             j -= 1
+            labels[j] = -1
 
         time_spent = (times.iloc[j - 1] - start_time) / 60
         if time_spent >= dur_min:
+            if k:
+                labels[i:j] = np.where(labels[i:j] == -2, -1, cluster_id)
+            else:
+                labels[i:j] = cluster_id
             cluster_id += 1
             i = j
         else:
-            # Undo the tentative labels before trying the next start point.
-            labels[i:j] = -1
+            if k:
+                labels[i:j] = -1
             i += 1
     
     return pd.Series(labels, index=data.index, name='cluster')
