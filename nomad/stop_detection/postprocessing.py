@@ -47,8 +47,8 @@ def _merge_stops_from_agg(
     separate visit. Relabeling maps each input stop's cluster to its visit.
     """
     start_col = traj_cols[t_key]
-    end_t_key = traj_cols['end_datetime' if use_datetime else 'end_timestamp']
-    end_col_present = end_t_key in stops.columns
+    end_t_key = 'end_datetime' if use_datetime else 'end_timestamp'
+    end_col_present = traj_cols[end_t_key] in stops.columns
     duration_col_present = traj_cols['duration'] in stops.columns
     stop_rows = stops.reset_index(drop=True)
 
@@ -56,11 +56,11 @@ def _merge_stops_from_agg(
         if not duration_col_present:
             raise ValueError("Stops must contain either a matching end time or duration column")
         if use_datetime:
-            stop_rows[end_t_key] = stop_rows[start_col] + pd.to_timedelta(
+            stop_rows[traj_cols[end_t_key]] = stop_rows[start_col] + pd.to_timedelta(
                 stop_rows[traj_cols['duration']], unit='min'
             )
         else:
-            stop_rows[end_t_key] = (
+            stop_rows[traj_cols[end_t_key]] = (
                 stop_rows[start_col] + stop_rows[traj_cols['duration']] * 60
             )
 
@@ -76,7 +76,7 @@ def _merge_stops_from_agg(
     same_location = known_location & location_codes.eq(location_codes.shift())
     sequence_id = (~same_location).cumsum()
     # A running maximum handles intervals contained inside a longer stop.
-    previous_end = stop_rows.groupby(sequence_id, sort=False)[end_t_key].cummax().shift()
+    previous_end = stop_rows.groupby(sequence_id, sort=False)[traj_cols[end_t_key]].cummax().shift()
     new_visit = (
         ~same_location | stop_rows[start_col].sub(previous_end).gt(gap_threshold)
     ).fillna(True)
@@ -84,13 +84,13 @@ def _merge_stops_from_agg(
     if return_relabeling:
         return pd.Series(visit_id.to_numpy(), index=stop_rows['cluster'], name='cluster')
 
-    columns = [start_col, end_t_key, merge_col]
+    columns = [start_col, traj_cols[end_t_key], merge_col]
     if traj_cols['user_id'] in stop_rows.columns:
         columns.append(traj_cols['user_id'])
     merged = stop_rows.loc[new_visit, columns].copy()
-    merged[end_t_key] = stop_rows.groupby(visit_id, sort=False)[end_t_key].max().array
+    merged[traj_cols[end_t_key]] = stop_rows.groupby(visit_id, sort=False)[traj_cols[end_t_key]].max().array
     if duration_col_present:
-        duration = merged[end_t_key] - merged[start_col]
+        duration = merged[traj_cols[end_t_key]] - merged[start_col]
         if use_datetime:
             duration = duration.dt.total_seconds()
         merged[traj_cols['duration']] = (duration / 60).astype(int)
@@ -98,7 +98,7 @@ def _merge_stops_from_agg(
     merged.index = stops.index[new_visit.to_numpy()]
     merged.index.name = stops.index.name
     if not end_col_present:
-        merged = merged.drop(columns=end_t_key)
+        merged = merged.drop(columns=traj_cols[end_t_key])
     merged.insert(0, 'cluster', visit_id[new_visit].to_numpy())
     return merged
 
@@ -174,9 +174,6 @@ def merge_stops(
             "merge_stops expects one user per call; group the input by user_id "
             "and call merge_stops for each group."
         )
-    time_col = traj_cols[t_key]
-    if not data[time_col].is_monotonic_increasing:
-        raise ValueError(f"'{time_col}' must be monotonically increasing")
 
     if is_stop_table is None:
         is_stop_table = (
@@ -205,7 +202,7 @@ def merge_stops(
     elif method != 'custom':
         raise NotImplementedError(f"merge_stops method '{method}' is not implemented")
 
-    # Pass only the selected time mapping so the detector uses the validated column.
+    # Pass only the selected time mapping to the stop-detection algorithm.
     for key in ('timestamp', 'datetime', 'start_timestamp', 'start_datetime'):
         if key != t_key:
             del traj_cols[key]

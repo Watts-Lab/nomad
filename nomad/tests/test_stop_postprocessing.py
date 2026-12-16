@@ -413,20 +413,6 @@ def test_merge_stops_supports_custom_column_mappings():
     }
 
 
-def test_merge_stops_requires_monotonic_start_times():
-    stops = pd.DataFrame(
-        {
-            'start_timestamp': [35 * 60, 0],
-            'duration': [20, 30],
-            'location_id': [4, 4],
-        },
-        index=[20, 10],
-    )
-
-    with pytest.raises(ValueError, match='monotonically increasing'):
-        merge_stops(stops)
-
-
 @pytest.mark.parametrize(
     'unknown, merge_stop_method',
     [(pd.NA, 'break'), (float('nan'), 'ignore'), (-1, 'ignore'), ('-1', 'break')],

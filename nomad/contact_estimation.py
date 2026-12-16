@@ -144,9 +144,9 @@ def estimate_contacts(
     traj_cols = loader._parse_traj_cols(stops.columns, traj_cols, kwargs, warn=False)
     loader._has_user_cols(stops.columns, traj_cols)
 
-    start_key = "start_datetime" if use_datetime else "start_timestamp"
+    start_t_key = "start_datetime" if use_datetime else "start_timestamp"
     end_t_key = "end_datetime" if use_datetime else "end_timestamp"
-    traj_cols[start_key] = traj_cols[t_key]
+    traj_cols[start_t_key] = traj_cols[t_key]
 
     if distance_threshold is None:
         if traj_cols["location_id"] not in stops.columns:
@@ -171,7 +171,7 @@ def estimate_contacts(
     else:
         raise ValueError("Contact estimation requires an end time or duration column.")
 
-    output_cols = ["user_id_1", "user_id_2", traj_cols[start_key], "duration"]
+    output_cols = ["user_id_1", "user_id_2", traj_cols[start_t_key], "duration"]
     if complete_output:
         output_cols.append(traj_cols[end_t_key])
         if distance_threshold is None:
@@ -244,7 +244,7 @@ def estimate_contacts(
     output = {
         "user_id_1": users[stop_1],
         "user_id_2": users[stop_2],
-        traj_cols[start_key]: contact_start,
+        traj_cols[start_t_key]: contact_start,
         "duration": (duration // 60).astype(int),
     }
     if complete_output:

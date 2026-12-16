@@ -517,22 +517,22 @@ def summarize_stop_grid(
     cols = loader._parse_traj_cols(grouped_data.columns, traj_cols, kwargs, warn=False)
 
     # 3) decide output key names
-    start_key = 'start_datetime' if use_datetime else 'start_timestamp'
-    end_key   = 'end_datetime'   if use_datetime else 'end_timestamp'
+    start_t_key = 'start_datetime' if use_datetime else 'start_timestamp'
+    end_t_key   = 'end_datetime'   if use_datetime else 'end_timestamp'
 
     if keep_col_names:
-        cols[start_key] = cols[t_key]
-        cols[end_key]   = cols.get(end_key, end_key)
+        cols[start_t_key] = cols[t_key]
+        cols[end_t_key]   = cols.get(end_t_key, end_t_key)
     else:
-        cols[start_key] = start_key
-        cols[end_key]   = end_key
+        cols[start_t_key] = start_t_key
+        cols[end_t_key]   = end_t_key
 
     # 4) time bounds
     times      = grouped_data[cols[t_key]]
     start_ts   = times.iloc[0]
     end_ts     = times.iloc[-1]
     out = {
-        cols[start_key]: start_ts,
+        cols[start_t_key]: start_ts,
     }
     
     # Always include duration (consistent with other algorithms)
@@ -543,7 +543,7 @@ def summarize_stop_grid(
     )
 
     if complete_output:
-        out[cols[end_key]] = end_ts
+        out[cols[end_t_key]] = end_ts
         out['n_pings']    = len(grouped_data)
         diffs = times.diff().dropna()
         max_gap = (

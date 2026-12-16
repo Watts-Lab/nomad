@@ -312,8 +312,49 @@ def ta_dbscan_per_user(
     **kwargs
 ):
     """
-    Run ta_dbscan on each user separately, then concatenate results.
-    Raises if 'user_id' not in traj_cols or missing from data.
+    Run :func:`ta_dbscan` separately for each user and concatenate results.
+
+    Parameters
+    ----------
+    data : pd.DataFrame or gpd.GeoDataFrame
+        Input trajectory containing a user identifier and the columns required
+        by the stop-detection algorithm.
+    dist_thresh : float
+        Maximum spatial distance for neighboring pings, in projected units
+        or meters for longitude/latitude.
+    min_pts : int
+        Minimum number of neighbors for a core point.
+    time_thresh : float
+        Maximum time gap in minutes for temporal neighbors.
+    dur_min : float, optional
+        Minimum duration in minutes for a stop.
+        If None, no minimum duration is applied.
+    complete_output : bool, default False
+        Whether to include additional stop statistics in output.
+    passthrough_cols : list of str, optional
+        Columns to retain per stop. The user identifier is retained
+        automatically.
+    traj_cols : dict, optional
+        Canonical-to-actual column mappings, including 'user_id'. The default
+        user column is 'user_id'; map it here or through a keyword argument
+        if named differently.
+    n_jobs : int, default 1
+        Number of parallel jobs. 1 executes sequentially.
+    print_progress : bool, default False
+        Whether to show a progress bar.
+    **kwargs
+        Additional arguments passed to :func:`ta_dbscan`, including column mappings.
+
+    Returns
+    -------
+    pd.DataFrame
+        Concatenated stop table with stops from all users. The user identifier
+        is retained, and the row index is reset.
+
+    Raises
+    ------
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     passthrough_cols = [] if passthrough_cols is None else passthrough_cols
     traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
@@ -358,12 +399,50 @@ def ta_dbscan_labels_per_user(
     **kwargs
 ):
     """
-    Run ta_dbscan_labels on each user separately and concatenate labels.
+    Run :func:`ta_dbscan_labels` separately for each user and concatenate results.
 
-    ``dur_min`` is the minimum cluster duration in minutes for a cluster to be
-    considered a stop.
+    Parameters
+    ----------
+    data : pd.DataFrame or gpd.GeoDataFrame
+        Input trajectory containing a user identifier and the columns required
+        by the stop-detection algorithm.
+    dist_thresh : float
+        Maximum spatial distance for neighboring pings, in projected units
+        or meters for longitude/latitude.
+    min_pts : int
+        Minimum number of neighbors for a core point.
+    time_thresh : float
+        Maximum time gap in minutes for temporal neighbors.
+    return_cores : bool, default False
+        Whether to return core labels and promotion times alongside cluster
+        labels. See the single-user function for their meaning.
+    remove_overlaps : bool, default True
+        Whether to split overlapping clusters and reassign border pings.
+    traj_cols : dict, optional
+        Canonical-to-actual column mappings, including 'user_id'. The default
+        user column is 'user_id'; map it here or through a keyword argument
+        if named differently.
+    n_jobs : int, default 1
+        Number of parallel jobs. 1 executes sequentially.
+    print_progress : bool, default False
+        Whether to show a progress bar.
+    dur_min : float, optional
+        Minimum duration in minutes for a stop.
+        If None, no minimum duration is applied.
+    **kwargs
+        Additional arguments passed to :func:`ta_dbscan_labels`, including column mappings.
 
-    Raises if 'user_id' not in traj_cols or missing from data.
+    Returns
+    -------
+    pd.Series or pd.DataFrame
+        Cluster labels aligned with data.index. Labels are local to each user;
+        noise pings have label -1.
+        If return_cores=True, include core and promotion_time columns.
+
+    Raises
+    ------
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
     if 'user_id' not in traj_cols_temp or traj_cols_temp['user_id'] not in data.columns:
@@ -662,8 +741,51 @@ def dbstop_per_user(
     **kwargs
 ):
     """
-    Run dbstop on each user separately, then concatenate results.
-    Raises if 'user_id' not in traj_cols or missing from data.
+    Run :func:`dbstop` separately for each user and concatenate results.
+
+    Parameters
+    ----------
+    data : pd.DataFrame or gpd.GeoDataFrame
+        Input trajectory containing a user identifier and the columns required
+        by the stop-detection algorithm.
+    dist_thresh : float
+        Maximum spatial distance for neighboring pings, in projected units
+        or meters for longitude/latitude.
+    min_pts : int
+        Minimum number of neighbors for a core point.
+    time_thresh : float
+        Maximum time gap in minutes for temporal neighbors.
+    dur_min : float, optional
+        Minimum duration in minutes for a stop.
+        If None, no minimum duration is applied.
+    complete_output : bool, default False
+        Whether to include additional stop statistics in output.
+    passthrough_cols : list of str, optional
+        Columns to retain per stop. The user identifier is retained
+        automatically.
+    keep_col_names : bool, default True
+        Whether to keep original column names in output.
+    traj_cols : dict, optional
+        Canonical-to-actual column mappings, including 'user_id'. The default
+        user column is 'user_id'; map it here or through a keyword argument
+        if named differently.
+    n_jobs : int, default 1
+        Number of parallel jobs. 1 executes sequentially.
+    print_progress : bool, default False
+        Whether to show a progress bar.
+    **kwargs
+        Additional arguments passed to :func:`dbstop`, including column mappings.
+
+    Returns
+    -------
+    pd.DataFrame
+        Concatenated stop table with stops from all users. The user identifier
+        is retained, and the row index is reset.
+
+    Raises
+    ------
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     passthrough_cols = [] if passthrough_cols is None else passthrough_cols
     traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
@@ -708,12 +830,48 @@ def dbstop_labels_per_user(
     **kwargs
 ):
     """
-    Run dbstop_labels on each user separately and concatenate labels.
+    Run :func:`dbstop_labels` separately for each user and concatenate results.
 
-    ``dur_min`` is the minimum cluster duration in minutes for a cluster to be
-    considered a stop.
+    Parameters
+    ----------
+    data : pd.DataFrame or gpd.GeoDataFrame
+        Input trajectory containing a user identifier and the columns required
+        by the stop-detection algorithm.
+    dist_thresh : float
+        Maximum spatial distance for neighboring pings, in projected units
+        or meters for longitude/latitude.
+    min_pts : int
+        Minimum number of neighbors for a core point.
+    time_thresh : float
+        Maximum time gap in minutes for temporal neighbors.
+    return_cores : bool, default False
+        Whether to return core labels and promotion times alongside cluster
+        labels. See the single-user function for their meaning.
+    traj_cols : dict, optional
+        Canonical-to-actual column mappings, including 'user_id'. The default
+        user column is 'user_id'; map it here or through a keyword argument
+        if named differently.
+    n_jobs : int, default 1
+        Number of parallel jobs. 1 executes sequentially.
+    print_progress : bool, default False
+        Whether to show a progress bar.
+    dur_min : float, optional
+        Minimum duration in minutes for a stop.
+        If None, no minimum duration is applied.
+    **kwargs
+        Additional arguments passed to :func:`dbstop_labels`, including column mappings.
 
-    Raises if 'user_id' not in traj_cols or missing from data.
+    Returns
+    -------
+    pd.Series or pd.DataFrame
+        Cluster labels aligned with data.index. Labels are local to each user;
+        noise pings have label -1.
+        If return_cores=True, include core and promotion_time columns.
+
+    Raises
+    ------
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
     if 'user_id' not in traj_cols_temp or traj_cols_temp['user_id'] not in data.columns:
@@ -1098,8 +1256,50 @@ def seqscan_per_user(
     **kwargs
 ):
     """
-    Run seqscan on each user separately, then concatenate results.
-    Raises if 'user_id' not in traj_cols or missing from data.
+    Run :func:`seqscan` separately for each user and concatenate results.
+
+    Parameters
+    ----------
+    data : pd.DataFrame or gpd.GeoDataFrame
+        Input trajectory containing a user identifier and the columns required
+        by the stop-detection algorithm.
+    dist_thresh : float
+        Maximum spatial distance for neighboring pings, in projected units
+        or meters for longitude/latitude.
+    min_pts : int
+        Minimum number of neighbors for a core point.
+    time_thresh : float
+        Maximum time gap in minutes for temporal neighbors.
+    dur_min : float, default 5
+        Minimum duration in minutes for a stop.
+    complete_output : bool, default False
+        Whether to include additional stop statistics in output.
+    passthrough_cols : list of str, optional
+        Columns to retain per stop. The user identifier is retained
+        automatically.
+    keep_col_names : bool, default True
+        Whether to keep original column names in output.
+    traj_cols : dict, optional
+        Canonical-to-actual column mappings, including 'user_id'. The default
+        user column is 'user_id'; map it here or through a keyword argument
+        if named differently.
+    n_jobs : int, default 1
+        Number of parallel jobs. 1 executes sequentially.
+    print_progress : bool, default False
+        Whether to show a progress bar.
+    **kwargs
+        Additional arguments passed to :func:`seqscan`, including column mappings.
+
+    Returns
+    -------
+    pd.DataFrame
+        Concatenated stop table with stops from all users. The user identifier
+        is retained, and the row index is reset.
+
+    Raises
+    ------
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     passthrough_cols = [] if passthrough_cols is None else passthrough_cols
     traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
@@ -1145,9 +1345,50 @@ def seqscan_labels_per_user(
     **kwargs
 ):
     """
-    Run seqscan_labels on each user separately and concatenate labels.
+    Run :func:`seqscan_labels` separately for each user and concatenate results.
 
-    Raises if 'user_id' not in traj_cols or missing from data.
+    Parameters
+    ----------
+    data : pd.DataFrame or gpd.GeoDataFrame
+        Input trajectory containing a user identifier and the columns required
+        by the stop-detection algorithm.
+    dist_thresh : float
+        Maximum spatial distance for neighboring pings, in projected units
+        or meters for longitude/latitude.
+    dur_min : float, default 5
+        Minimum duration in minutes for a stop.
+    time_thresh : float, default 90
+        Maximum time gap in minutes for temporal neighbors.
+    min_pts : int, default 3
+        Minimum number of neighbors for a core point.
+    return_cores : bool, default False
+        Whether to return core labels and promotion times alongside cluster
+        labels. See the single-user function for their meaning.
+    traj_cols : dict, optional
+        Canonical-to-actual column mappings, including 'user_id'. The default
+        user column is 'user_id'; map it here or through a keyword argument
+        if named differently.
+    back_merge : bool, default False
+        Whether to merge a new cluster with the previous cluster when they
+        share neighboring core pings.
+    n_jobs : int, default 1
+        Number of parallel jobs. 1 executes sequentially.
+    print_progress : bool, default False
+        Whether to show a progress bar.
+    **kwargs
+        Additional arguments passed to :func:`seqscan_labels`, including column mappings.
+
+    Returns
+    -------
+    pd.Series or pd.DataFrame
+        Cluster labels aligned with data.index. Labels are local to each user;
+        noise pings have label -1.
+        If return_cores=True, include core and promotion_time columns.
+
+    Raises
+    ------
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
     if 'user_id' not in traj_cols_temp or traj_cols_temp['user_id'] not in data.columns:
@@ -2046,8 +2287,47 @@ def st_hdbscan_per_user(
     **kwargs
 ):
     """
-    Run HDBSCAN-based stop detection on each user separately, then concatenate results.
-    Raises if 'user_id' not in traj_cols or missing from data.
+    Run :func:`st_hdbscan` separately for each user and concatenate results.
+
+    Parameters
+    ----------
+    data : pd.DataFrame or gpd.GeoDataFrame
+        Input trajectory containing a user identifier and the columns required
+        by the stop-detection algorithm.
+    time_thresh : float
+        Maximum time gap in minutes for temporal neighbors.
+    min_pts : int, default 2
+        Minimum number of neighbors for a core point.
+    min_cluster_size : int, default 1
+        Minimum number of pings in a stop.
+    dur_min : float, default 5
+        Minimum duration in minutes for a stop.
+    complete_output : bool, default False
+        Whether to include additional stop statistics in output.
+    passthrough_cols : list of str, optional
+        Columns to retain per stop. The user identifier is retained
+        automatically.
+    traj_cols : dict, optional
+        Canonical-to-actual column mappings, including 'user_id'. The default
+        user column is 'user_id'; map it here or through a keyword argument
+        if named differently.
+    n_jobs : int, default 1
+        Number of parallel jobs. 1 executes sequentially.
+    print_progress : bool, default False
+        Whether to show a progress bar.
+    **kwargs
+        Additional arguments passed to :func:`st_hdbscan`, including column mappings.
+
+    Returns
+    -------
+    pd.DataFrame
+        Concatenated stop table with stops from all users. The user identifier
+        is retained, and the row index is reset.
+
+    Raises
+    ------
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
 
     passthrough_cols = [] if passthrough_cols is None else passthrough_cols
@@ -2093,9 +2373,49 @@ def hdbscan_labels_per_user(
     **kwargs
 ):
     """
-    Run hdbscan_labels on each user separately and concatenate labels.
+    Run :func:`hdbscan_labels` separately for each user and concatenate results.
 
-    Raises if 'user_id' not in traj_cols or missing from data.
+    Parameters
+    ----------
+    data : pd.DataFrame or gpd.GeoDataFrame
+        Input trajectory containing a user identifier and the columns required
+        by the stop-detection algorithm.
+    time_thresh : float
+        Maximum time gap in minutes for temporal neighbors.
+    min_pts : int, default 2
+        Minimum number of neighbors for a core point.
+    min_cluster_size : int, default 1
+        Minimum number of pings in a stop.
+    dur_min : float, default 5
+        Minimum duration in minutes for a stop.
+    delta_roam : float, optional
+        Spatial threshold for selecting clusters from the hierarchy.
+        If None, select clusters by stability.
+    return_cores : bool, default False
+        Whether to return core labels and promotion times alongside cluster
+        labels. See the single-user function for their meaning.
+    traj_cols : dict, optional
+        Canonical-to-actual column mappings, including 'user_id'. The default
+        user column is 'user_id'; map it here or through a keyword argument
+        if named differently.
+    n_jobs : int, default 1
+        Number of parallel jobs. 1 executes sequentially.
+    print_progress : bool, default False
+        Whether to show a progress bar.
+    **kwargs
+        Additional arguments passed to :func:`hdbscan_labels`, including column mappings.
+
+    Returns
+    -------
+    pd.Series or pd.DataFrame
+        Cluster labels aligned with data.index. Labels are local to each user;
+        noise pings have label -1.
+        If return_cores=True, include core and promotion_time columns.
+
+    Raises
+    ------
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
     if 'user_id' not in traj_cols_temp or traj_cols_temp['user_id'] not in data.columns:

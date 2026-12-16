@@ -26,8 +26,8 @@ def infostop_labels(
     **kwargs
 ):
     """
-    Scan a trajectory into stationary events, cluster them into recurring
-    locations with Infomap, and label each ping with a visit index or -1 for noise.
+    Detect stops, cluster them into recurring locations with Infomap, and
+    label each ping with a visit index or -1 for noise.
 
     Parameters
     ----------
@@ -175,6 +175,8 @@ def infostop(
         If True, include additional summary statistics in output.
     passthrough_cols : list, optional
         Columns to retain (and summarize/propagate) per stop.
+    keep_col_names : bool, default True
+        Whether to keep original column names in output.
     traj_cols : dict, optional
         Mapping for column names.
     **kwargs
@@ -241,8 +243,57 @@ def infostop_per_user(
     **kwargs
 ):
     """
-    Run infostop on each user separately, then concatenate results.
-    Raises if 'user_id' not in traj_cols or missing from data.
+    Run :func:`infostop` separately for each user and concatenate results.
+
+    Parameters
+    ----------
+    data : pd.DataFrame or gpd.GeoDataFrame
+        Input trajectory containing a user identifier and the columns required
+        by the stop-detection algorithm.
+    r1 : float
+        Maximum distance from a ping to the anchor point of a candidate stop,
+        in projected units or meters for longitude/latitude.
+    r2 : float
+        Maximum distance between stop centroids for an Infomap graph edge,
+        in projected units or meters for longitude/latitude.
+    dur_min : float, default 5
+        Minimum duration in minutes for a stop.
+    dt_max : float, default 60
+        Maximum allowed gap in minutes between consecutive pings in a stop.
+    complete_output : bool, default False
+        Whether to include additional stop statistics in output.
+    passthrough_cols : list of str, optional
+        Columns to retain per stop. The user identifier is retained
+        automatically.
+    keep_col_names : bool, default True
+        Whether to keep original column names in output.
+    traj_cols : dict, optional
+        Canonical-to-actual column mappings, including 'user_id'. The default
+        user column is 'user_id'; map it here or through a keyword argument
+        if named differently.
+    merge_stop_method : {'break', 'ignore'}, default 'break'
+        Whether noise pings split visits or are ignored when merging events
+        at the same location. Ignored noise pings keep the label -1.
+    n_jobs : int, default 1
+        Number of parallel jobs. 1 executes sequentially.
+    print_progress : bool, default False
+        Whether to show a progress bar.
+    method : {'first', 'centroid', 'median'}, default 'median'
+        Anchor point used by the stop-detection algorithm.
+        See :func:`infostop` for each option.
+    **kwargs
+        Additional arguments passed to :func:`infostop`, including column mappings.
+
+    Returns
+    -------
+    pd.DataFrame
+        Concatenated stop table with stops from all users. The user identifier
+        is retained, and the row index is reset.
+
+    Raises
+    ------
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     passthrough_cols = [] if passthrough_cols is None else passthrough_cols
     traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs, warn=False)
@@ -291,9 +342,53 @@ def infostop_labels_per_user(
     **kwargs
 ):
     """
-    Run infostop_labels on each user separately and concatenate labels.
+    Run :func:`infostop_labels` separately for each user and concatenate results.
 
-    Raises if 'user_id' not in traj_cols or missing from data.
+    Parameters
+    ----------
+    data : pd.DataFrame or gpd.GeoDataFrame
+        Input trajectory containing a user identifier and the columns required
+        by the stop-detection algorithm.
+    r1 : float
+        Maximum distance from a ping to the anchor point of a candidate stop,
+        in projected units or meters for longitude/latitude.
+    r2 : float
+        Maximum distance between stop centroids for an Infomap graph edge,
+        in projected units or meters for longitude/latitude.
+    dur_min : float, default 5
+        Minimum duration in minutes for a stop.
+    dt_max : float, default 60
+        Maximum allowed gap in minutes between consecutive pings in a stop.
+    traj_cols : dict, optional
+        Canonical-to-actual column mappings, including 'user_id'. The default
+        user column is 'user_id'; map it here or through a keyword argument
+        if named differently.
+    return_location_clusters : bool, default False
+        Whether to return location_cluster alongside visit labels.
+    merge_stop_method : {'break', 'ignore'}, default 'break'
+        Whether noise pings split visits or are ignored when merging events
+        at the same location. Ignored noise pings keep the label -1.
+    n_jobs : int, default 1
+        Number of parallel jobs. 1 executes sequentially.
+    print_progress : bool, default False
+        Whether to show a progress bar.
+    method : {'first', 'centroid', 'median'}, default 'median'
+        Anchor point used by the stop-detection algorithm.
+        See :func:`infostop_labels` for each option.
+    **kwargs
+        Additional arguments passed to :func:`infostop_labels`, including column mappings.
+
+    Returns
+    -------
+    pd.Series or pd.DataFrame
+        Cluster labels aligned with data.index. Labels are local to each user;
+        noise pings have label -1.
+        If return_location_clusters=True, include a location_cluster column.
+
+    Raises
+    ------
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs, warn=False)
     if 'user_id' not in traj_cols_temp or traj_cols_temp['user_id'] not in data.columns:
