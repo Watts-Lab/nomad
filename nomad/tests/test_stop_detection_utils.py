@@ -2,6 +2,22 @@ import pandas as pd
 import pytest
 import nomad.stop_detection.utils as utils
 
+
+@pytest.mark.parametrize("use_datetime", [False, True])
+def test_summarize_stop_durations_in_minutes(use_datetime):
+    times = pd.Series([0, 0, 60, 180, 240])
+    if use_datetime:
+        times = pd.to_datetime(times, unit="s", utc=True)
+    data = pd.DataFrame({"when": times})
+    labels = pd.Series([4, 4, 7, 7, -1], name="cluster")
+    mapping = {"datetime" if use_datetime else "timestamp": "when"}
+
+    durations = utils.summarize_stop_durations(data, labels, traj_cols=mapping)
+
+    assert durations.to_dict() == {4: 0, 7: 2}
+    assert pd.api.types.is_integer_dtype(durations.dtype)
+
+
 def _assert_empty_stop_df(empty_df, expected_columns, expected_dtypes):
     assert empty_df.empty
     # Stop tables produced by NOMAD's detection algorithms retain the cluster label.
