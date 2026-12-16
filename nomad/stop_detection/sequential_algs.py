@@ -1,3 +1,5 @@
+from bisect import insort
+
 import geopandas as gpd
 import numpy as np
 import pandas as pd
@@ -85,6 +87,9 @@ def detect_stops_labels(
         j = i + 1
         anchor_coords = coords[i]
         start_time = times[i]
+        if method == 'median':
+            # Sorted coordinates per axis keep the window median incremental.
+            sorted_coords = [[c] for c in coords[i]]
         
         # Slide window forward
         while j < n:
@@ -106,7 +111,11 @@ def detect_stops_labels(
             if method == 'centroid':
                 anchor_coords = ((j-i) * anchor_coords + coords[j]) / (j - i + 1)
             elif method == 'median':
-                anchor_coords = np.median(coords[i:j + 1], axis=0)
+                for axis_coords, c in zip(sorted_coords, coords[j]):
+                    insort(axis_coords, c)
+                mid = (j - i + 1) // 2
+                # v[mid] and v[~mid] coincide for odd lengths and are the middle pair otherwise.
+                anchor_coords = np.array([(v[mid] + v[~mid]) / 2 for v in sorted_coords])
             
             j += 1
         
@@ -486,6 +495,7 @@ def lachesis_labels(
             return_relabeling=True,
             merge_col=location_col,
         )
+        relabeling.loc[-1] = -1
         result = result.map(relabeling)
 
     if return_anchors:

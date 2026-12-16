@@ -1,5 +1,6 @@
 import pandas as pd
 from scipy.spatial.distance import pdist, cdist
+from scipy.stats import circmean
 from sklearn.metrics.pairwise import haversine_distances
 import numpy as np
 import datetime as dt
@@ -288,6 +289,7 @@ def summarize_stop(
     metric = 'haversine' if use_lon_lat else 'euclidean'    
     start_t_key = 'start_datetime' if use_datetime else 'start_timestamp'
     end_t_key = 'end_datetime' if use_datetime else 'end_timestamp'
+    coords = grouped_data[[traj_cols[coord_key1], traj_cols[coord_key2]]].to_numpy()
     
     if not keep_col_names:
        traj_cols[coord_key1] = DEFAULT_SCHEMA[coord_key1]
@@ -299,11 +301,12 @@ def summarize_stop(
         traj_cols[start_t_key] = traj_cols[t_key]
     
     # Compute stop statistics
-    coords = grouped_data[[traj_cols[coord_key1], traj_cols[coord_key2]]].to_numpy()
     # haversine helpers expect [lat, lon]; output keeps [lon, lat]
     distance_coords = coords[:, ::-1] if use_lon_lat else coords
     if method == 'centroid':
         center = np.mean(coords, axis=0)
+        if use_lon_lat:
+            center[0] = circmean(coords[:, 0], low=-180, high=180)
     elif method == 'medoid':
         center = _medoid(distance_coords, metric=metric)
         if use_lon_lat:
@@ -386,11 +389,12 @@ def summarize_stops(
     labels,
     complete_output=False,
     dur_min=None,
-    method='medoid',
     passthrough_cols=None,
     passthrough_agg=None,
     keep_col_names=True,
     traj_cols=None,
+    *,
+    method='medoid',
     **kwargs,
 ):
     """
@@ -406,10 +410,6 @@ def summarize_stops(
         Whether to include extended stop statistics.
     dur_min : number, optional
         Minimum summarized stop duration to retain.
-    method : {'medoid', 'centroid'}, default 'medoid'
-        The medoid is the observed ping with the smallest total distance to
-        the other pings in the stop. The centroid is the coordinate-wise mean
-        of all pings in the stop.
     passthrough_cols : list, optional
         Columns copied into each stop summary. The first value is used by default.
     passthrough_agg : dict, optional
@@ -419,6 +419,10 @@ def summarize_stops(
         Whether to retain input coordinate and time column names.
     traj_cols : dict, optional
         Canonical-to-actual column mapping.
+    method : {'medoid', 'centroid'}, default 'medoid'
+        The medoid is the observed ping with the smallest total distance to
+        the other pings in the stop. The centroid is the coordinate-wise mean
+        of all pings in the stop, using a circular mean for longitude.
     **kwargs
         Additional column mappings.
 
@@ -442,7 +446,12 @@ def summarize_stops(
         **kwargs,
     )
 
-    merged = data.join(labels)
+    # Already aligned labels can be assigned by position, including duplicate indexes.
+    merged = (
+        data.assign(cluster=labels.array)
+        if labels.index.equals(data.index)
+        else data.join(labels)
+    )
     merged = merged[merged.cluster != -1]
     if merged.empty:
         return empty_stops

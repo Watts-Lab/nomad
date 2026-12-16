@@ -57,6 +57,15 @@ def test_summarize_stops_uses_medoid_ping_by_default():
     assert stops[["x", "y"]].iloc[0].tolist() == [1.0, 4.0]
 
 
+def test_summarize_stops_accepts_positional_passthrough_columns():
+    data = pd.DataFrame({"x": [0.0], "y": [0.0], "timestamp": [0], "site": ["home"]})
+    labels = pd.Series([0], name="cluster")
+
+    stops = utils.summarize_stops(data, labels, False, None, ["site"])
+
+    assert stops["site"].tolist() == ["home"]
+
+
 @pytest.mark.parametrize("label", [0, -1])
 def test_summarize_stops_rejects_median_method(label):
     data = pd.DataFrame({"x": [0.0], "y": [0.0], "timestamp": [0]})

@@ -6,9 +6,10 @@ Recurring locations
 ===================
 
 ``detect_locations`` clusters a single user's coordinate rows with DBSCAN,
-Infomap (``method='infomap'``), or a custom callable. It returns an aligned Series named ``location_cluster``;
-``location_id`` is reserved for polygon attribution. Customize the cluster name
-through ``traj_cols={'location_cluster': 'place'}``.
+Infomap (``method='infomap'``), or a custom callable. It returns a Series aligned
+to the input rows. Infomap labels default to ``location_cluster``. DBSCAN and
+custom labels default to ``location_id`` and still accept that column mapping.
+Use ``traj_cols={'location_cluster': 'place'}`` to name the result for any method.
 
 .. code-block:: python
 

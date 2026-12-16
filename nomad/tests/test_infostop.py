@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from nomad.stop_detection.infostop import infostop, infostop_labels
+from nomad.stop_detection.infostop import infostop, infostop_labels, infostop_labels_per_user
 from nomad.stop_detection.sequential_algs import detect_stops_labels
 
 
@@ -62,6 +62,42 @@ def test_infostop_supports_custom_location_cluster_column(home_work_home):
     stops = infostop(home_work_home, r1=5, r2=10, traj_cols={"location_cluster": "place"})
 
     assert stops["place"].tolist() == [0, 1, 0]
+
+
+def test_infostop_uses_canonical_output_names_with_mapped_coordinates(home_work_home):
+    data = home_work_home.rename(columns={"x": "east", "y": "north"})
+
+    stops = infostop(
+        data, r1=5, r2=10, keep_col_names=False, traj_cols={"x": "east", "y": "north"},
+    )
+
+    assert stops[["x", "y"]].to_numpy().tolist() == [[0, 0], [100, 0], [0, 0]]
+
+
+def test_infostop_keeps_visits_with_duplicate_ping_indexes(home_work_home):
+    data = home_work_home.set_axis([0, 1, 0, 1, 0, 1])
+
+    pd.testing.assert_frame_equal(infostop(data, 5, 10), infostop(home_work_home, 5, 10))
+
+    users = pd.concat([data.assign(user_id=user) for user in ["a", "b"]])
+    users = users.sort_index(kind="stable")
+    expected = infostop_labels_per_user(users.reset_index(drop=True), 5, 10)
+    pd.testing.assert_series_equal(infostop_labels_per_user(users, 5, 10), expected.set_axis(users.index))
+
+
+def test_infostop_links_centroids_across_antimeridian():
+    data = pd.DataFrame({
+        "longitude": [179.9999, -179.9999, 179.9998, 179.9998],
+        "latitude": 0.,
+        "timestamp": [0, 300, 900, 1200],
+    })
+
+    labels = infostop_labels(
+        data, r1=25, r2=50, dt_max=5, method="first", return_location_clusters=True,
+    )
+
+    assert labels["cluster"].tolist() == [0, 0, 1, 1]
+    assert labels["location_cluster"].tolist() == [0, 0, 0, 0]
 
 
 def test_radius_graph_joins_adjacent_events(home_work_home):

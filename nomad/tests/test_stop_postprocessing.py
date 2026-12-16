@@ -1,8 +1,12 @@
 import pandas as pd
 import pytest
 
-from nomad.stop_detection.postprocessing import fill_timestamp_gaps, merge_stops
-from nomad.stop_detection.sequential_algs import grid_based
+from nomad.constants import DEFAULT_SCHEMA
+from nomad.stop_detection.postprocessing import (
+    _merge_stops_from_agg,
+    fill_timestamp_gaps,
+    merge_stops,
+)
 
 
 def test_fill_timestamp_gaps_adds_unassigned_intervals():
@@ -72,58 +76,28 @@ def test_merge_stops_merges_same_location_with_short_gap():
     }
 
 
-def test_merge_stops_uses_grid_based_for_ping_table():
+def test_merge_stops_relabels_all_ping_rows():
     pings = pd.DataFrame(
         {
-            'timestamp': [0, 60, 20 * 60, 21 * 60],
-            'location_id': [4, 4, 4, 4],
+            'timestamp': [0, 30, 90, 120, 135],
+            'location_id': [4, 4, 4, 8, 8],
         }
+    )
+
+    merged = merge_stops(pings, time_thresh=0.5)
+
+    pd.testing.assert_frame_equal(merged, pings.assign(cluster=[0, 0, 1, 2, 2]))
+
+
+def test_merge_stops_relabels_pings_with_duplicate_indexes():
+    pings = pd.DataFrame(
+        {'timestamp': [0, 60, 1200, 1260], 'location_id': [4, 4, 4, 4]},
+        index=[0, 1, 0, 1],
     )
 
     merged = merge_stops(pings, time_thresh=10)
 
-    assert merged.to_dict('records') == [
-        {'cluster': 0, 'timestamp': 0, 'duration': 1, 'location_id': 4},
-        {
-            'cluster': 1,
-            'timestamp': 20 * 60,
-            'duration': 1,
-            'location_id': 4,
-        },
-    ]
-
-
-def test_merge_stops_ping_table_respects_location_changes():
-    pings = pd.DataFrame(
-        {
-            'timestamp': [0, 60, 120],
-            'location_id': [4, 8, 8],
-        }
-    )
-
-    merged = merge_stops(pings)
-
-    assert merged['location_id'].tolist() == [4, 8]
-    assert merged['duration'].tolist() == [0, 1]
-
-
-def test_merge_stops_ping_table_matches_grid_based():
-    pings = pd.DataFrame(
-        {
-            'timestamp': [0, 60, 20 * 60, 21 * 60],
-            'location_id': [4, 4, 4, 4],
-        }
-    )
-
-    result = merge_stops(pings, time_thresh=10)
-    expected = grid_based(
-        pings,
-        time_thresh=10,
-        min_cluster_size=1,
-        dur_min=0,
-    )
-
-    pd.testing.assert_frame_equal(result, expected)
+    pd.testing.assert_frame_equal(merged, pings.assign(cluster=[0, 0, 1, 1]))
 
 
 def test_merge_stops_custom_method_overrides_time_thresh():
@@ -132,9 +106,7 @@ def test_merge_stops_custom_method_overrides_time_thresh():
     )
 
     def custom_algorithm(data, time_thresh, traj_cols):
-        result = data.iloc[[0]].copy()
-        result['time_thresh'] = time_thresh
-        return result
+        return data.assign(cluster=time_thresh)
 
     result = merge_stops(
         pings,
@@ -144,7 +116,7 @@ def test_merge_stops_custom_method_overrides_time_thresh():
         algorithm_kwargs={'time_thresh': 5},
     )
 
-    assert result['time_thresh'].tolist() == [5]
+    pd.testing.assert_frame_equal(result, pings.assign(cluster=[5, 5]))
 
 
 def test_merge_stops_requires_custom_method_for_algorithm():
@@ -161,9 +133,7 @@ def test_merge_stops_ping_table_keeps_single_ping():
 
     merged = merge_stops(pings)
 
-    assert merged.to_dict('records') == [
-        {'cluster': 0, 'timestamp': 0, 'duration': 0, 'location_id': 4}
-    ]
+    pd.testing.assert_frame_equal(merged, pings.assign(cluster=[0]))
 
 
 def test_merge_stops_rejects_multiple_users_in_ping_table():
@@ -179,10 +149,11 @@ def test_merge_stops_rejects_multiple_users_in_ping_table():
         merge_stops(pings)
 
 
-def test_merge_stops_supports_datetime_pings():
+@pytest.mark.parametrize('time_col', ['datetime', 'start_datetime'])
+def test_merge_stops_supports_datetime_pings(time_col):
     pings = pd.DataFrame(
         {
-            'datetime': pd.to_datetime(
+            time_col: pd.to_datetime(
                 ['2026-01-01 09:00', '2026-01-01 09:05', '2026-01-01 09:20']
             ),
             'location_id': [4, 4, 4],
@@ -191,11 +162,7 @@ def test_merge_stops_supports_datetime_pings():
 
     merged = merge_stops(pings, time_thresh=10)
 
-    assert merged['datetime'].tolist() == [
-        pd.Timestamp('2026-01-01 09:00'),
-        pd.Timestamp('2026-01-01 09:20'),
-    ]
-    assert merged['duration'].tolist() == [5, 0]
+    pd.testing.assert_frame_equal(merged, pings.assign(cluster=[0, 0, 1]))
 
 
 def test_merge_stops_ping_table_supports_custom_columns_without_mutation():
@@ -212,15 +179,86 @@ def test_merge_stops_ping_table_supports_custom_columns_without_mutation():
         traj_cols={'timestamp': 'recorded_at', 'location_id': 'building'},
     )
 
-    assert merged.to_dict('records') == [
-        {
-            'cluster': 0,
-            'recorded_at': 0,
-            'duration': 1,
-            'building': 'home',
-        }
-    ]
+    pd.testing.assert_frame_equal(merged, pings.assign(cluster=[0, 0]))
     pd.testing.assert_frame_equal(pings, original)
+
+
+@pytest.mark.parametrize('options', [
+    {'traj_cols': {'start_timestamp': 'recorded_at'}},
+    {'start_timestamp': 'recorded_at'},
+])
+def test_merge_stops_prefers_mapped_ping_time_to_defaults(options):
+    pings = pd.DataFrame({
+        'timestamp': [120, 0],
+        'datetime': pd.to_datetime(['2026-01-01 09:00', '2026-01-01 09:20']),
+        'recorded_at': [0, 30],
+        'location_id': [4, 4],
+    })
+
+    merged = merge_stops(pings, time_thresh=1, **options)
+
+    pd.testing.assert_frame_equal(merged, pings.assign(cluster=[0, 0]))
+
+
+@pytest.mark.parametrize('method, expected', [
+    ('break', [0, -1, 1, -1, -1]),
+    ('ignore', [7, -1, 7, -1, -1]),
+])
+def test_merge_stops_custom_labels_respect_unassigned_pings(method, expected):
+    pings = pd.DataFrame({
+        'timestamp': [0, 30, 60, 90, 120],
+        'location_id': [4, pd.NA, 4, -1, '-1'],
+    }, index=[10, 10, 20, 30, 30])
+
+    def custom_algorithm(data, time_thresh, traj_cols):
+        return pd.Series(7, index=data.index)
+
+    merged = merge_stops(
+        pings, method='custom', algorithm=custom_algorithm, merge_stop_method=method,
+    )
+
+    pd.testing.assert_frame_equal(merged, pings.assign(cluster=expected))
+
+
+@pytest.mark.parametrize(
+    'method, labels',
+    [('break', [0, -1, 1, -1]), ('ignore', [0, -1, 0, -1])],
+)
+def test_merge_stops_keeps_unassigned_ping_rows(method, labels):
+    pings = pd.DataFrame({
+        'start_timestamp': [0, 60, 120, 180],
+        'location_id': [4, pd.NA, 4, pd.NA],
+        'cluster': [0, -1, 1, -1],
+    }, index=[10, 10, 20, 30])
+
+    merged = merge_stops(data=pings, merge_stop_method=method)
+
+    pd.testing.assert_frame_equal(merged, pings.assign(cluster=labels))
+
+
+@pytest.mark.parametrize(
+    'method, labels',
+    [('break', [-1, -1, 0, 0, -1, 1]), ('ignore', [-1, -1, 0, 0, -1, 0])],
+)
+def test_merge_stops_keeps_outlier_location_pings_unassigned(method, labels):
+    pings = pd.DataFrame({
+        'timestamp': [0, 60, 120, 180, 240, 300],
+        'location_cluster': [-1, -1, 3, 3, -1, 3],
+    })
+
+    merged = merge_stops(pings, location_col='location_cluster', merge_stop_method=method)
+
+    pd.testing.assert_frame_equal(merged, pings.assign(cluster=labels))
+
+
+def test_merge_stops_preserves_large_integer_location_ids():
+    location = 2**54
+    pings = pd.DataFrame({
+        'timestamp': [0, 60, 120, 180],
+        'location_id': [location, -1, location, location + 1],
+    })
+
+    pd.testing.assert_frame_equal(merge_stops(pings), pings.assign(cluster=[0, -1, 1, 2]))
 
 
 def test_merge_stops_merges_gap_equal_to_threshold():
@@ -389,48 +427,44 @@ def test_merge_stops_requires_monotonic_start_times():
         merge_stops(stops)
 
 
-def test_merge_stops_does_not_merge_missing_locations():
-    stops = pd.DataFrame(
-        {
-            'start_timestamp': [0, 60],
-            'duration': [10, 10],
-            'location_id': [pd.NA, pd.NA],
-        }
-    )
-
-    merged = merge_stops(stops)
-
-    assert len(merged) == 2
-
-
-@pytest.mark.parametrize('merge_stop_method', ['break', 'ignore'])
-@pytest.mark.parametrize('unknown', [pd.NA, -1, '-1'])
-def test_merge_stops_keeps_unattributed_stops(merge_stop_method, unknown):
+@pytest.mark.parametrize(
+    'unknown, merge_stop_method',
+    [(pd.NA, 'break'), (float('nan'), 'ignore'), (-1, 'ignore'), ('-1', 'break')],
+)
+def test_merge_stops_keeps_unattributed_stops(unknown, merge_stop_method):
     stops = pd.DataFrame({
-        'start_timestamp': [0, 60, 120, 180, 240],
-        'duration': [1] * 5,
-        'place': [4, unknown, unknown, 4, 4],
+        'cluster': [0, -1, 2, 3, 4, 5, 6, 7],
+        'start_timestamp': range(0, 480, 60),
+        'end_timestamp': range(60, 540, 60),
+        'location_cluster': [0, unknown, unknown, unknown, 0, 0, 1, 0],
+        'duration': [1] * 8,
     })
 
-    merged = merge_stops(stops, location_col='place', merge_stop_method=merge_stop_method)
+    merged = merge_stops(
+        stops, location_col='location_cluster', merge_stop_method=merge_stop_method,
+    )
+    relabeling = _merge_stops_from_agg(
+        stops, DEFAULT_SCHEMA, 'start_timestamp', False,
+        return_relabeling=True, merge_col='location_cluster',
+    )
 
-    pd.testing.assert_series_equal(merged['place'], stops['place'].iloc[:4])
-    assert merged['duration'].tolist() == [1, 1, 1, 2]
-    assert merged['cluster'].tolist() == [0, 1, 2, 3]
+    expected = stops.drop(index=5).assign(cluster=range(7))
+    expected.loc[4, ['end_timestamp', 'duration']] = [360, 2]
+    pd.testing.assert_frame_equal(merged, expected)
+    pd.testing.assert_series_equal(
+        relabeling,
+        pd.Series([0, 1, 2, 3, 4, 4, 5, 6], index=stops['cluster'], name='cluster'),
+    )
 
 
-def test_merge_stops_returns_typed_empty_cluster():
+def test_merge_stops_returns_empty_input_as_supplied():
     stops = pd.DataFrame(
         columns=['start_timestamp', 'duration', 'location_id']
     )
 
     merged = merge_stops(stops)
 
-    expected = stops.copy()
-    expected.insert(0, 'cluster', pd.Series(dtype='Int64'))
-
-    pd.testing.assert_frame_equal(merged, expected)
-    assert merged is not stops
+    assert merged is stops
 
 
 def test_merge_stops_does_not_mutate_input():
@@ -443,7 +477,7 @@ def test_merge_stops_does_not_mutate_input():
     )
     original = stops.copy()
 
-    merge_stops(stops)
+    merge_stops(data=stops)
 
     pd.testing.assert_frame_equal(stops, original)
 
@@ -451,12 +485,12 @@ def test_merge_stops_does_not_mutate_input():
 def test_merge_stops_requires_end_or_duration():
     stops = pd.DataFrame({'start_timestamp': [0], 'location_id': [4]})
 
-    with pytest.raises(ValueError, match='either end time or duration'):
-        merge_stops(stops)
+    with pytest.raises(ValueError, match='either a matching end time or duration'):
+        merge_stops(stops, is_stop_table=True)
 
 
 def test_merge_stops_requires_location_column():
     stops = pd.DataFrame({'start_timestamp': [0], 'duration': [10]})
 
-    with pytest.raises(ValueError, match="Location column 'location_id'"):
+    with pytest.raises(KeyError, match='location_id'):
         merge_stops(stops)

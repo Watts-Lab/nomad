@@ -8,7 +8,7 @@ from scipy import sparse
 from sklearn.cluster import DBSCAN
 from sklearn.neighbors import radius_neighbors_graph
 import nomad.io.base as loader
-from nomad.constants import EARTH_RADIUS_METERS
+from nomad.constants import DEFAULT_SCHEMA, EARTH_RADIUS_METERS
 
 # TO DO: change to stops_to_poi
 def point_in_polygon(data, poi_table, method='centroid', data_crs=None, max_distance=0,
@@ -474,10 +474,15 @@ def _detect_locations(
             "Location geometry summaries require projected coordinates"
         )
 
-    parsed_cols = loader._parse_traj_cols(
-        data.columns, traj_cols, kwargs, warn=False
+    column_overrides = loader._parse_traj_cols(
+        data.columns, traj_cols, kwargs, warn=False, defaults={}
     )
-    location_col = parsed_cols['location_cluster']
+    parsed_cols = loader._update_schema(DEFAULT_SCHEMA, column_overrides)
+    location_key = (
+        'location_cluster' if method == 'infomap' or 'location_cluster' in column_overrides
+        else 'location_id'
+    )
+    location_col = parsed_cols[location_key]
     if data.empty:
         location_clusters = pd.Series(index=data.index, dtype='Int64', name=location_col)
         if not return_locations:
@@ -584,7 +589,9 @@ def detect_locations(
         Arguments for a custom location-detection callable, or ``seed`` and
         ``num_trials`` for ``method='infomap'``.
     traj_cols : dict, optional
-        Column name mappings for coordinates and location_cluster.
+        Column name mappings for coordinates and the output label. Set
+        ``location_cluster`` to name the result for any method. DBSCAN and
+        custom methods also support the existing ``location_id`` mapping.
     **kwargs
         Additional arguments passed to column detection
 
@@ -596,7 +603,8 @@ def detect_locations(
 
     Notes
     -----
-    Results are named location_cluster (customizable through traj_cols).
+    Infomap labels default to ``location_cluster``. DBSCAN and custom labels
+    default to ``location_id``.
     Each noise row is retained as its own nonnegative location.
     """
     if isinstance(data, gpd.GeoDataFrame):

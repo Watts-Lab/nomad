@@ -21,7 +21,7 @@ def test_detect_locations_returns_aligned_location_clusters(cartesian_points):
 
     assert location_clusters.tolist() == [0, 0, 1]
     assert location_clusters.index.equals(cartesian_points.index)
-    assert location_clusters.name == "location_cluster"
+    assert location_clusters.name == "location_id"
 
 
 def test_detect_locations_accepts_stop_table():
@@ -86,6 +86,7 @@ def test_detect_locations_supports_custom_method(cartesian_points):
     )
 
     assert location_clusters.tolist() == [0, 0, 1]
+    assert location_clusters.name == "location_id"
 
 
 def test_detect_locations_multi_user_is_not_implemented():
@@ -127,23 +128,26 @@ def test_detect_locations_clusters_across_antimeridian():
     assert location_clusters.tolist() == [0, 0, 1]
 
 
-def test_detect_locations_supports_custom_column_mappings():
+@pytest.mark.parametrize("location_key", ["location_id", "location_cluster"])
+def test_detect_locations_supports_custom_column_mappings(location_key):
     points = pd.DataFrame(
         {"east": [0.0, 1.0, 20.0], "north": [0.0, 1.0, 20.0]}
     )
 
-    location_clusters = detect_locations(
+    location_clusters, locations = detect_locations(
         points,
         epsilon=2,
+        return_locations=True,
         traj_cols={
             "x": "east",
             "y": "north",
-            "location_cluster": "destination_id",
+            location_key: "destination_id",
         },
     )
 
     assert location_clusters.tolist() == [0, 0, 1]
     assert location_clusters.name == "destination_id"
+    assert locations["destination_id"].tolist() == [0, 1]
 
 
 def test_detect_locations_optionally_returns_location_geometries(
@@ -156,7 +160,7 @@ def test_detect_locations_optionally_returns_location_geometries(
     )
 
     assert location_clusters.tolist() == [0, 0, 1]
-    assert locations["location_cluster"].tolist() == [0, 1]
+    assert locations["location_id"].tolist() == [0, 1]
     assert locations["n_stops"].tolist() == [2, 1]
     assert locations.center.x.tolist() == [0.5, 20.0]
     assert locations.center.y.tolist() == [0.5, 20.0]
@@ -176,7 +180,7 @@ def test_detect_locations_summarizes_noise_location():
         min_pts=2,
         return_locations=True,
     )
-    locations = locations.set_index("location_cluster")
+    locations = locations.set_index("location_id")
 
     assert location_clusters.tolist() == [0, 0, 1]
     assert locations["n_stops"].to_dict() == {0: 2, 1: 1}
@@ -203,16 +207,16 @@ def test_detect_locations_returns_empty_schema():
     location_clusters, locations = detect_locations(points, return_locations=True)
 
     assert location_clusters.empty
-    assert location_clusters.name == "location_cluster"
+    assert location_clusters.name == "location_id"
     assert location_clusters.dtype == "Int64"
     assert locations.empty
     assert locations.columns.tolist() == [
-        "location_cluster",
+        "location_id",
         "n_stops",
         "center",
         "extent",
     ]
-    assert locations["location_cluster"].dtype == "Int64"
+    assert locations["location_id"].dtype == "Int64"
 
 
 def test_detect_locations_does_not_mutate_input(cartesian_points):
@@ -229,6 +233,7 @@ def test_infomap_locations_link_rows_within_epsilon():
     location_clusters = detect_locations(points, epsilon=1.5, method="infomap")
 
     assert location_clusters.tolist() == [0, 0, 0, 1, 1, 2]
+    assert location_clusters.name == "location_cluster"
 
 
 def test_infomap_isolated_rows_keep_separate_locations():

@@ -20,12 +20,13 @@
 # %% [markdown]
 # Infostop is a stop detection algorithm implemented in `nomad` that combines a sequential scan with network clustering, following _Infostop: Scalable stop-location detection in multi-user mobility data_ (Aslak & Alessandretti). It first finds stationary events, then groups them into recurring locations, so that separate visits to the same place share a `location_cluster`.
 #
-# * A stationary event is a sequence of consecutive pings that stay close to the running median of the event.
-# * Event medians that are close to each other are linked into a network, and the Infomap algorithm partitions that network into locations.
+# * A stationary event is a sequence of consecutive pings within `r1` of the candidate stop anchor. The default anchor is the running coordinate-wise median.
+# * Stops whose centroids are within `r2` of each other are linked into a network. Infomap partitions that network into recurring locations.
 #
 # This algorithm has the following parameters:
-# * `r1`: Maximum distance between a ping and the median of its stationary event in meters.
-# * `r2`: Maximum distance between two event medians in the same location in meters.
+# * `r1`: Maximum distance from a ping to the candidate stop anchor in meters.
+# * `r2`: Maximum distance between stop centroids for an Infomap graph edge in meters.
+# * `method`: Candidate stop anchor. Use `first` for the first ping, `centroid` for the running mean, or `median` for the running coordinate-wise median.
 # * `dur_min`: Minimum duration for a stationary event in minutes.
 # * `dt_max`: Maximum time gap permitted between consecutive pings in a visit in minutes.
 

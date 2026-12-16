@@ -70,7 +70,8 @@ def infostop_labels(
     Notes
     -----
     Stops in the first stage come from ``detect_stops_labels``.
-    Their centroids are clustered by ``detect_locations(method='infomap')``,
+    Their centroids use a circular mean for longitude and are clustered by
+    ``detect_locations(method='infomap')``,
     and ``_merge_stops_from_agg`` merges consecutive events into visits unless
     the location changes, the gap exceeds ``dt_max``, or noise intervenes and
     ``merge_stop_method='break'``. Distances are in
@@ -120,8 +121,9 @@ def infostop_labels(
         })
         if merge_stop_method == 'ignore':
             segments = segments.loc[segments['cluster'] != -1]
-        relabeling = _merge_stops_from_agg(
-            segments,
+        # Give each segment a unique ID, including segments of noise pings.
+        segment_relabeling = _merge_stops_from_agg(
+            segments.assign(cluster=segments.index),
             traj_cols=traj_cols_temp,
             t_key=t_key,
             use_datetime=use_datetime,
@@ -129,6 +131,12 @@ def infostop_labels(
             return_relabeling=True,
             merge_col=location_col,
         )
+        is_event = segments['cluster'].ne(-1)
+        relabeling = pd.Series(
+            pd.factorize(segment_relabeling[is_event])[0],
+            index=segments.loc[is_event, 'cluster'],
+        )
+        relabeling.loc[-1] = -1
         visits = events.map(relabeling).rename('cluster')
 
     if return_location_clusters:
@@ -292,7 +300,7 @@ def infostop_labels_per_user(
         raise ValueError("infostop_labels_per_user requires a 'user_id' column specified in traj_cols or kwargs.")
     uid = traj_cols_temp['user_id']
 
-    grouped = data.groupby(uid, sort=False)
+    grouped = data.reset_index(drop=True).groupby(uid, sort=False)
     results = utils.applyParallel(
         grouped,
         infostop_labels,
@@ -310,7 +318,7 @@ def infostop_labels_per_user(
         n_jobs=n_jobs,
         print_progress=print_progress,
     )
-    return pd.concat(results).reindex(data.index)
+    return pd.concat(results).reindex(pd.RangeIndex(len(data))).set_axis(data.index)
 
 
 __all__ = [
