@@ -23,13 +23,13 @@ def detect_stops_labels(
     Scan a trajectory and assign each point to a stop cluster index or -1 for noise.
     
     Uses a sliding window approach where points are grouped into stops based on:
-    - Spatial constraint: all points within delta_roam of first point in window
+    - Spatial constraint: accepted points are within delta_roam of the active anchor
     - Temporal constraint: no gaps > dt_max between consecutive points
     - Duration constraint: total duration >= dur_min
-    - Optional noise tolerance: pings outside the containment area may be skipped 
-      without terminating the candidate stop if they are within max_distance_threshold 
-      of the last accepted cluster member.
-    
+    - Optional noise tolerance: skip nearby outliers without moving the anchor.
+      Skipped pings between accepted members remain noise. Trailing outliers
+      can start a new stop.
+
     Parameters
     ----------
     data : pd.DataFrame or gpd.GeoDataFrame
@@ -45,10 +45,10 @@ def detect_stops_labels(
     traj_cols : dict, optional
         Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'
     max_distance_threshold : float, optional
-        Maximum distance from the last accepted cluster member within which a ping outside 
-        the containment area can be skipped without terminating the candidate stop.
-        Uses meters for haversine or map units for euclidean. If None, spatial violations 
-        immediately terminate the candidate stop. Default is None.
+        Maximum distance from the same anchor used for delta_roam (first
+        point for sliding, running mean of accepted points for centroid).
+        Pings beyond delta_roam but within this limit are skipped. Uses the
+        same units as delta_roam. If None, spatial violations end the stop.
     **kwargs
         Passed along to column detection helper
         
@@ -89,7 +89,8 @@ def detect_stops_labels(
         j = i + 1
         anchor_coords = coords[i]
         start_time = times.iloc[i]
-        current_cluster = [i]
+        j_final = i
+        skipped = []
         
         # Slide window forward
         while j < n:
@@ -105,40 +106,28 @@ def detect_stops_labels(
             
             # Check if moved beyond distance threshold
             if dist > delta_roam:
-                if max_distance_threshold is not None:
-                    last_coords = coords[current_cluster[-1]]
-
-                    if use_lon_lat:
-                        last_dist = _haversine_distance(
-                            last_coords, coords[j], radians=False
-                        )
-                    else:
-                        last_dist = np.linalg.norm(coords[j] - last_coords)
-
-                    if last_dist <= max_distance_threshold:
-                        j += 1
-                        continue
-
+                if max_distance_threshold is not None and dist <= max_distance_threshold:
+                    skipped.append(j)
+                    j += 1
+                    continue
                 break
-            
+
             # Update centroid if using centroid method
             if method == 'centroid':
-                anchor_coords = (
-                    len(current_cluster) * anchor_coords + coords[j]
-                ) / (len(current_cluster) + 1)
-            
-            current_cluster.append(j)
+                n_accepted = j - i - len(skipped)
+                anchor_coords = (n_accepted * anchor_coords + coords[j]) / (n_accepted + 1)
+
+            j_final = j
             j += 1
-        
-        # Check if we have a valid stop (enough time spent)
-        time_spent = (times.iloc[current_cluster[-1]] - start_time) / 60  # Convert to minutes
-        
+
+        time_spent = (times.iloc[j_final] - start_time) / 60
         if time_spent >= dur_min:
-            # Assign cluster label to all points in this stop
-            labels[current_cluster] = cluster_id
+            labels[i : j_final + 1] = cluster_id
+            if skipped:
+                labels[skipped] = -1
             cluster_id += 1
-            # Move to the point that broke the stop
-            i = j
+            # Trailing outliers may be the beginning of another stop.
+            i = j_final + 1
         else:
             # Not enough time spent, move to next point
             i += 1

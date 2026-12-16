@@ -897,9 +897,11 @@ def test_sequential_noise_tolerance_multiple_pings():
     assert labels.tolist() == [0, 0, -1, -1, 0]
 
 def test_sequential_noise_tolerance_prevents_drift():
+    # Each step is within 150, but 240 is outside the anchor's tolerance.
+    # The two outliers are also too far apart to form their own stop.
     data = pd.DataFrame({
         "timestamp": [0, 300, 600, 900, 1200, 1500],
-        "x": [0.0, 0.0, 120.0, 200.0, 0.0, 0.0],
+        "x": [0.0, 0.0, 120.0, 240.0, 0.0, 0.0],
         "y": [0.0] * 6,
     })
 
@@ -909,6 +911,56 @@ def test_sequential_noise_tolerance_prevents_drift():
     )
 
     assert labels.tolist() == [0, 0, -1, -1, 1, 1]
+
+
+@pytest.mark.parametrize("method", ["sliding", "centroid"])
+def test_sequential_noise_tolerance_uses_anchor(method):
+    # 200 is near the last member (80), but beyond both anchors (0 and 40).
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 1200],
+        "x": [0.0, 80.0, 200.0, 0.0, 0.0],
+        "y": [0.0] * 5,
+    })
+    labels = detect_stops_labels(
+        data, method=method, delta_roam=100, max_distance_threshold=150,
+    )
+    assert labels.tolist() == [0, 0, -1, 1, 1]
+
+
+@pytest.mark.parametrize("departure", [[], [400.0]])
+def test_sequential_noise_tolerance_preserves_nearby_stop(departure):
+    x = [0.0, 0.0, 120.0, 120.0] + departure
+    data = pd.DataFrame({
+        "timestamp": np.arange(len(x)) * 300,
+        "x": x,
+        "y": 0.0,
+    })
+    labels = detect_stops_labels(data, delta_roam=100, max_distance_threshold=150)
+    assert labels.tolist() == [0, 0, 1, 1] + [-1] * len(departure)
+
+
+def test_sequential_noise_tolerance_uses_running_centroid():
+    # 180 is within 150 of the centroid (40), but not the first point.
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900],
+        "x": [0.0, 80.0, 180.0, 0.0],
+        "y": [0.0] * 4,
+    })
+    labels = detect_stops_labels(
+        data, method="centroid", delta_roam=100, max_distance_threshold=150,
+    )
+    assert labels.tolist() == [0, 0, -1, 0]
+
+
+def test_sequential_noise_tolerance_reconsiders_outliers_after_gap():
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 2100],
+        "x": [0.0, 0.0, 120.0, 140.0, 0.0],
+        "y": [0.0] * 5,
+    })
+    labels = detect_stops_labels(data, dt_max=15, max_distance_threshold=150)
+    assert labels.tolist() == [0, 0, 1, 1, -1]
+
 
 def test_sequential_noise_tolerance_duration():
     data = pd.DataFrame({
