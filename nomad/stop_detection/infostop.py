@@ -1,4 +1,4 @@
-"""Infostop: running-median stops grouped into recurring locations with Infomap."""
+"""Infostop: sequential stops grouped into recurring locations with Infomap."""
 
 import geopandas as gpd
 import numpy as np
@@ -34,9 +34,9 @@ def infostop_labels(
     data : pd.DataFrame or GeoDataFrame
         Input trajectory with spatial and temporal columns.
     r1 : float
-        Maximum distance from a ping to the running center of its event.
+        Maximum distance from a ping to the anchor point of the candidate stop.
     r2 : float
-        Maximum distance between event centers for an Infomap graph edge.
+        Maximum distance between stop centroids for an Infomap graph edge.
     dur_min : int, default 5
         Minimum duration in minutes for a stationary event.
     dt_max : int, default 60
@@ -54,8 +54,10 @@ def infostop_labels(
         Whether noise pings between two events at the same location split them
         into separate visits (``'break'``) or are ignored so the events form
         one visit (``'ignore'``). Ignored noise pings keep the label -1.
-    method : {'median', 'centroid'}, default 'median'
-        Center used for the stationary-event scan and stop coordinates.
+    method : {'first', 'centroid', 'median'}, default 'median'
+        Anchor point that defines the circular containment area in the first
+        stage of stop detection. Use the first ping, the running coordinate-wise
+        mean, or the running coordinate-wise median, respectively.
     **kwargs
         Passed along to the column-detection helper.
 
@@ -67,8 +69,8 @@ def infostop_labels(
 
     Notes
     -----
-    Stationary events come from ``detect_stops_labels``.
-    Their centers are clustered by ``detect_locations(method='infomap')``,
+    Stops in the first stage come from ``detect_stops_labels``.
+    Their centroids are clustered by ``detect_locations(method='infomap')``,
     and ``_merge_stops_from_agg`` merges consecutive events into visits unless
     the location changes, the gap exceeds ``dt_max``, or noise intervenes and
     ``merge_stop_method='break'``. Distances are in
@@ -77,8 +79,8 @@ def infostop_labels(
     if not isinstance(data, (pd.DataFrame, gpd.GeoDataFrame)):
         raise TypeError("Input 'data' must be a pandas DataFrame or GeoDataFrame.")
 
-    if method not in ('median', 'centroid'):
-        raise ValueError("method must be 'median' or 'centroid'")
+    if method not in ('first', 'centroid', 'median'):
+        raise ValueError("method must be 'first', 'centroid', or 'median'")
     if merge_stop_method not in ('break', 'ignore'):
         raise ValueError("merge_stop_method must be 'break' or 'ignore'")
     t_key, _, _, use_datetime, _ = utils._fallback_st_cols(data.columns, traj_cols, kwargs)
@@ -90,12 +92,12 @@ def infostop_labels(
 
     events = detect_stops_labels(
         data, delta_roam=r1, dt_max=dt_max, dur_min=dur_min,
-        method=method, traj_cols=traj_cols, **kwargs,
+        method='sliding' if method == 'first' else method, traj_cols=traj_cols, **kwargs,
     )
     visits = pd.Series(-1, index=data.index, name='cluster')
     locations = pd.Series(pd.NA, index=data.index, dtype='Int64')
     if (events >= 0).any():
-        stops = utils.summarize_stops(data, events, method=method, traj_cols=traj_cols, **kwargs)
+        stops = utils.summarize_stops(data, events, method='centroid', traj_cols=traj_cols, **kwargs)
         stop_locations = _detect_locations(
             stops, epsilon=r2, method='infomap',
             algorithm_kwargs={'seed': seed, 'num_trials': num_trials},
@@ -109,11 +111,11 @@ def infostop_labels(
         first = np.concatenate(([0], transitions))
         last = np.concatenate((transitions - 1, [len(labels) - 1]))
         times = data[traj_cols_temp[t_key]]
-        end_col = traj_cols_temp['end_datetime' if use_datetime else 'end_timestamp']
+        end_t_key = 'end_datetime' if use_datetime else 'end_timestamp'
         segments = pd.DataFrame({
             'cluster': labels[first],
             traj_cols_temp[t_key]: times.iloc[first].to_numpy(),
-            end_col: times.iloc[last].to_numpy(),
+            traj_cols_temp[end_t_key]: times.iloc[last].to_numpy(),
             location_col: locations.iloc[first].to_numpy(),
         })
         if merge_stop_method == 'ignore':
@@ -157,8 +159,11 @@ def infostop(
     ----------
     data : pd.DataFrame or GeoDataFrame
         Input trajectory with spatial and temporal columns.
-    r1, r2, dur_min, dt_max, seed, num_trials, merge_stop_method, method
+    r1, r2, dur_min, dt_max, seed, num_trials, merge_stop_method
         See :func:`infostop_labels`.
+    method : {'first', 'centroid', 'median'}, default 'median'
+        See :func:`infostop_labels` for the scan anchor. Visit coordinates are
+        coordinate-wise medians for ``'median'`` and centroids otherwise.
     complete_output : bool, default False
         If True, include additional summary statistics in output.
     passthrough_cols : list, optional
@@ -201,7 +206,7 @@ def infostop(
     return utils.summarize_stops(
         data,
         labels['cluster'],
-        method=method,
+        method='median' if method == 'median' else 'centroid',
         complete_output=complete_output,
         passthrough_cols=passthrough_cols,
         keep_col_names=keep_col_names,

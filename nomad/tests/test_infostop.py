@@ -31,13 +31,27 @@ def test_infostop_stop_table_keeps_location_cluster(home_work_home):
     assert stops["location_cluster"].dtype == "Int64"
 
 
-def test_centroid_method_uses_running_mean_and_summarizes_visit():
+@pytest.mark.parametrize("method,expected_x,expected_duration", [
+    ("centroid", 1.75, 15),
+    ("first", 1., 10),
+    ("median", 0., 10),
+])
+def test_infostop_method_controls_scan_anchor_and_visit_summary(method, expected_x, expected_duration):
     data = pd.DataFrame({"x": [0., 0., 3., 4.], "y": 0., "timestamp": np.arange(4) * 300})
 
-    stops = infostop(data, r1=3, r2=1, method="centroid")
+    stops = infostop(data, r1=3, r2=1, method=method)
 
-    assert stops["x"].tolist() == [1.75]
-    assert stops["duration"].tolist() == [15]
+    assert stops["x"].tolist() == [expected_x]
+    assert stops["duration"].tolist() == [expected_duration]
+
+
+def test_infomap_uses_stop_centroids_with_median_scan(home_work_home):
+    # The two stop centroids are 5 units apart and their medians are 6 units apart.
+    home_work_home["x"] = [0., 0., 3., 6., 6., 6.]
+
+    labels = infostop_labels(home_work_home, r1=3, r2=5.5, return_location_clusters=True)
+
+    assert labels["location_cluster"].tolist() == [0] * 6
 
 
 def test_infostop_supports_custom_location_cluster_column(home_work_home):
