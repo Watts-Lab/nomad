@@ -46,18 +46,18 @@ def _merge_stops_from_agg(
     Stops with missing or outlier location IDs each form a separate visit.
     """
     start_col = traj_cols[t_key]
-    e_t_key = traj_cols['end_datetime' if use_datetime else 'end_timestamp']
-    end_col_present = e_t_key in stops.columns
+    end_t_key = traj_cols['end_datetime' if use_datetime else 'end_timestamp']
+    end_col_present = end_t_key in stops.columns
     duration_col_present = traj_cols['duration'] in stops.columns
     stop_rows = stops.reset_index(drop=True)
 
     if not end_col_present:
         if use_datetime:
-            stop_rows[e_t_key] = stop_rows[start_col] + pd.to_timedelta(
+            stop_rows[end_t_key] = stop_rows[start_col] + pd.to_timedelta(
                 stop_rows[traj_cols['duration']], unit='min'
             )
         else:
-            stop_rows[e_t_key] = (
+            stop_rows[end_t_key] = (
                 stop_rows[start_col] + stop_rows[traj_cols['duration']] * 60
             )
 
@@ -73,7 +73,7 @@ def _merge_stops_from_agg(
     same_location = known_location & location_codes.eq(location_codes.shift())
     sequence_id = (~same_location).cumsum()
     # A running maximum handles intervals contained inside a longer stop.
-    previous_end = stop_rows.groupby(sequence_id, sort=False)[e_t_key].cummax().shift()
+    previous_end = stop_rows.groupby(sequence_id, sort=False)[end_t_key].cummax().shift()
     new_visit = (
         ~same_location | stop_rows[start_col].sub(previous_end).gt(gap_threshold)
     ).fillna(True)
@@ -88,13 +88,13 @@ def _merge_stops_from_agg(
         relabeling.loc[-1] = -1
         return relabeling
 
-    columns = [start_col, e_t_key, merge_col]
+    columns = [start_col, end_t_key, merge_col]
     if traj_cols['user_id'] in stop_rows.columns:
         columns.append(traj_cols['user_id'])
     merged = stop_rows.loc[new_visit, columns].copy()
-    merged[e_t_key] = stop_rows.groupby(visit_id, sort=False)[e_t_key].max().array
+    merged[end_t_key] = stop_rows.groupby(visit_id, sort=False)[end_t_key].max().array
     if duration_col_present:
-        duration = merged[e_t_key] - merged[start_col]
+        duration = merged[end_t_key] - merged[start_col]
         if use_datetime:
             duration = duration.dt.total_seconds()
         merged[traj_cols['duration']] = (duration / 60).astype(int)
@@ -102,7 +102,7 @@ def _merge_stops_from_agg(
     merged.index = stops.index[new_visit.to_numpy()]
     merged.index.name = stops.index.name
     if not end_col_present:
-        merged = merged.drop(columns=e_t_key)
+        merged = merged.drop(columns=end_t_key)
     merged.insert(0, 'cluster', np.arange(len(merged), dtype='int64'))
     return merged
 
