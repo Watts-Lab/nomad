@@ -178,6 +178,10 @@ class AlgorithmRegistry:
 
 
 def compute_visitation_errors(overlaps, true_visits, traj_cols=None, right_traj_cols=None, **kwargs):
+    """Compute the fractions of ground-truth visits missed, merged or split.
+
+    Visits with missing ground-truth locations are excluded as travel.
+    """
     if right_traj_cols is None:
         right_schema_input = traj_cols
         right_kwargs = kwargs
@@ -185,59 +189,48 @@ def compute_visitation_errors(overlaps, true_visits, traj_cols=None, right_traj_
         right_schema_input = right_traj_cols
         right_kwargs = {}
 
-    temp_traj_cols = loader._parse_traj_cols(true_visits.columns, right_schema_input, right_kwargs, warn=False)
-    true_visits = true_visits.dropna()
+    right_traj_cols = loader._parse_traj_cols(true_visits.columns, right_schema_input, right_kwargs, warn=False)
+    true_visits = true_visits.dropna(subset=[right_traj_cols["location_id"]])
 
-    t_name, _ = loader._fallback_time_cols_dt(true_visits.columns, right_schema_input, right_kwargs)
-    t_key = temp_traj_cols[t_name]
+    t_key, _ = loader._fallback_time_cols_dt(true_visits.columns, right_schema_input, right_kwargs)
+    start_times = true_visits[right_traj_cols[t_key]]
 
-    if true_visits[t_key].duplicated().any():
-        dup_ts = true_visits.loc[true_visits[t_key].duplicated(), t_key].unique()
+    duplicated = start_times.duplicated()
+    if duplicated.any():
+        dup_ts = start_times[duplicated].unique()
         raise ValueError(
             "Ground-truth stops share the same start time(s), which violates the "
             "per-stop key assumption. Duplicated timestamps: " + repr(dup_ts)
         )
     n_truth = len(true_visits)
 
-    temp_cols = loader._parse_traj_cols([], traj_cols, kwargs, warn=False)
-    loc_left = f"{temp_cols['location_id']}_left"
-    loc_right = f"{temp_traj_cols['location_id']}_right"
+    left_traj_cols = loader._parse_traj_cols([], traj_cols, kwargs, warn=False)
+    loc_left = f"{left_traj_cols['location_id']}_left"
+    loc_right = f"{right_traj_cols['location_id']}_right"
 
-    time_keys = ["datetime", "start_datetime", "timestamp", "start_timestamp"]
+    t_keys = ["datetime", "start_datetime", "timestamp", "start_timestamp"]
     if "timestamp" in kwargs or "start_timestamp" in kwargs:
-        time_keys = ["timestamp", "start_timestamp", "datetime", "start_datetime"]
+        t_keys = ["timestamp", "start_timestamp", "datetime", "start_datetime"]
     if "datetime" in kwargs or "start_datetime" in kwargs:
-        time_keys = ["datetime", "start_datetime", "timestamp", "start_timestamp"]
+        t_keys = ["datetime", "start_datetime", "timestamp", "start_timestamp"]
 
     t_left = None
-    for key in time_keys:
-        col = f"{temp_cols[key]}_left"
+    for key in t_keys:
+        col = f"{left_traj_cols[key]}_left"
         if col in overlaps.columns:
             t_left = col
             break
 
-    time_keys = ["datetime", "start_datetime", "timestamp", "start_timestamp"]
-    if "timestamp" in right_kwargs or "start_timestamp" in right_kwargs:
-        time_keys = ["timestamp", "start_timestamp", "datetime", "start_datetime"]
-    if "datetime" in right_kwargs or "start_datetime" in right_kwargs:
-        time_keys = ["datetime", "start_datetime", "timestamp", "start_timestamp"]
-
-    t_right = None
-    for key in time_keys:
-        col = f"{temp_traj_cols[key]}_right"
-        if col in overlaps.columns:
-            t_right = col
-            break
-
-    if t_left is None or t_right is None:
+    t_right = f"{right_traj_cols[t_key]}_right"
+    if t_left is None or t_right not in overlaps.columns:
         raise ValueError("compute_visitation_errors: could not resolve the overlap start-time columns.")
     for col in (loc_left, loc_right):
         if col not in overlaps.columns:
             raise ValueError(f"compute_visitation_errors: expected column '{col}' in overlaps but not found.")
 
-    overlaps = overlaps.fillna({loc_left: "Street"})
+    overlaps = overlaps.dropna(subset=[loc_right]).fillna({loc_left: "Street"})
 
-    bad_ts = set(overlaps[t_right]) - set(true_visits[t_key])
+    bad_ts = set(overlaps[t_right]) - set(start_times)
     if bad_ts:
         raise ValueError(
             "compute_visitation_errors: overlap rows reference start times that "
@@ -298,10 +291,10 @@ def compute_stop_detection_metrics(
         )
 
     traj_cols = loader._parse_traj_cols(stops.columns, traj_cols, left_kwargs, warn=False)
-    temp_traj_cols = loader._parse_traj_cols(truth.columns, right_schema_input, right_kwargs, warn=False)
+    traj_cols_temp = loader._parse_traj_cols(truth.columns, right_schema_input, right_kwargs, warn=False)
 
     left_loc = traj_cols["location_id"]
-    right_loc = temp_traj_cols["location_id"]
+    right_loc = traj_cols_temp["location_id"]
     if left_loc not in stops.columns:
         raise ValueError(
             "Could not find the mapped location column in predicted stops. "
@@ -343,17 +336,17 @@ def compute_stop_detection_metrics(
             stops_clean[left_e_t_key] = stops_clean[left_t_key] + stops_clean[traj_cols["duration"]] * 60
 
     right_t_name, right_use_datetime = loader._fallback_time_cols_dt(truth_clean.columns, right_schema_input, right_kwargs)
-    right_t_key = temp_traj_cols[right_t_name]
-    right_e_t_key = temp_traj_cols["end_datetime" if right_use_datetime else "end_timestamp"]
-    right_end_col_present = loader._has_end_cols(truth_clean.columns, temp_traj_cols)
-    right_duration_col_present = loader._has_duration_cols(truth_clean.columns, temp_traj_cols)
+    right_t_key = traj_cols_temp[right_t_name]
+    right_e_t_key = traj_cols_temp["end_datetime" if right_use_datetime else "end_timestamp"]
+    right_end_col_present = loader._has_end_cols(truth_clean.columns, traj_cols_temp)
+    right_duration_col_present = loader._has_duration_cols(truth_clean.columns, traj_cols_temp)
     if not (right_end_col_present or right_duration_col_present):
         raise ValueError("Ground-truth stops must provide either an end time or a duration." + right_schema_hint)
     if not right_end_col_present:
         if right_use_datetime:
-            truth_clean[right_e_t_key] = truth_clean[right_t_key] + pd.to_timedelta(truth_clean[temp_traj_cols["duration"]], unit="m")
+            truth_clean[right_e_t_key] = truth_clean[right_t_key] + pd.to_timedelta(truth_clean[traj_cols_temp["duration"]], unit="m")
         else:
-            truth_clean[right_e_t_key] = truth_clean[right_t_key] + truth_clean[temp_traj_cols["duration"]] * 60
+            truth_clean[right_e_t_key] = truth_clean[right_t_key] + truth_clean[traj_cols_temp["duration"]] * 60
 
     left_duration = traj_cols["duration"]
     if left_duration in stops_clean.columns:
@@ -364,7 +357,7 @@ def compute_stop_detection_metrics(
         else:
             total_pred = ((stops_clean[left_e_t_key] - stops_clean[left_t_key]) // 60).sum()
 
-    right_duration = temp_traj_cols["duration"]
+    right_duration = traj_cols_temp["duration"]
     if right_duration in truth_clean.columns:
         total_truth = truth_clean[right_duration].sum()
     else:

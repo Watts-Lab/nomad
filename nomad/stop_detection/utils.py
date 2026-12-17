@@ -1,5 +1,7 @@
 import pandas as pd
 from scipy.spatial.distance import pdist, cdist
+from scipy.stats import circmean
+from sklearn.metrics.pairwise import haversine_distances
 import numpy as np
 import datetime as dt
 import itertools
@@ -69,18 +71,38 @@ def _medoid(coords, metric='euclidean'):
     numpy.ndarray
         The medoid of the coordinate set, represented as a single point. If there
         is only one point, returns that point.
+
+    Notes
+    -----
+    Exact selection over unique coordinates, weighted by occurrence counts.
+    Distance blocks bound working memory; time remains quadratic in the number
+    of unique coordinates. Ties retain the earliest input point.
     """
     if len(coords) < 2:
         return coords[0]
     
+    # Repeated coordinates contribute their frequency, not additional candidates.
+    points, first, counts = np.unique(
+        coords, axis=0, return_index=True, return_counts=True,
+    )
+    # Keep candidates in input order so ties resolve to the first occurrence.
+    order = np.argsort(first)
+    points, first, counts = points[order], first[order], counts[order]
     if metric == 'haversine':
-        distances = _pairwise_haversine(np.radians(coords))
-    else:
-        distances = cdist(coords, coords, metric=metric)
+        points = np.radians(points)
 
-    sum_distances = np.sum(distances, axis=1)
-    medoid_index = np.argmin(sum_distances)
-    return coords[medoid_index, :]
+    # Blocks of about 2**20 float64 distances (8 MiB), at least one row each.
+    block_size = max(1, 2**20 // len(points))
+    sum_distances = np.empty(len(points))
+    for start in range(0, len(points), block_size):
+        block = points[start:start + block_size]
+        if metric == 'haversine':
+            # Angular distances suffice: the Earth-radius factor is constant.
+            distances = haversine_distances(block, points)
+        else:
+            distances = cdist(block, points, metric=metric)
+        sum_distances[start:start + len(block)] = distances @ counts
+    return coords[first[np.argmin(sum_distances)]]
 
 def _haversine_distance(coord1, coord2, radians=True):
     """
@@ -97,11 +119,8 @@ def _haversine_distance(coord1, coord2, radians=True):
     if not radians:
         coord1 = np.radians(coord1)
         coord2 = np.radians(coord2)
-        delta_lat = np.radians(coord2[0] - coord1[0])
-        delta_lon = np.radians(coord2[1] - coord1[1])
-    else:
-        delta_lat = coord2[0] - coord1[0]
-        delta_lon = coord2[1] - coord1[1]
+    delta_lat = coord2[0] - coord1[0]
+    delta_lon = coord2[1] - coord1[1]
     a = np.sin(delta_lat / 2.0) ** 2 + np.cos(coord1[0]) * np.cos(
         coord2[0]) * np.sin(delta_lon / 2.0) ** 2
     c = 2 * np.arctan2(np.sqrt(a), np.sqrt(1 - a))
@@ -133,6 +152,17 @@ def _pairwise_haversine(coords):
     return distances
 
     
+def _update_medoid(c_j, coords_prev, sum_distances, metric='euclidean'):
+    """Add one ping and return the medoid and updated distance sums in ping order."""
+    if metric == 'haversine':
+        distances = _haversine_distance(c_j, coords_prev.T, radians=False)
+    else:
+        distances = np.linalg.norm(coords_prev - c_j, axis=1)
+    sum_distances = np.append(sum_distances + distances, distances.sum())
+    i = np.argmin(sum_distances)
+    return (c_j if i == len(coords_prev) else coords_prev[i]), sum_distances
+
+
 def _update_diameter(c_j, coords_prev, D_prev, metric='euclidean', witness=False, witness_index=None):
     """
     Update the diameter of a set of coordinates when a new point is added.
@@ -253,7 +283,7 @@ def applyParallel(
 
 def summarize_stop(
     grouped_data,
-    method='medoid',
+    coord_agg='centroid',
     complete_output=False,
     keep_col_names=True,
     passthrough_cols=None,
@@ -261,6 +291,8 @@ def summarize_stop(
     traj_cols=None,
     **kwargs,
 ):
+    if "method" in kwargs:
+        raise TypeError("Use coord_agg to select the stop coordinates.")
     if passthrough_cols is None:
         passthrough_cols = []
     if passthrough_agg is None:
@@ -270,6 +302,7 @@ def summarize_stop(
     metric = 'haversine' if use_lon_lat else 'euclidean'    
     start_t_key = 'start_datetime' if use_datetime else 'start_timestamp'
     end_t_key = 'end_datetime' if use_datetime else 'end_timestamp'
+    coords = grouped_data[[traj_cols[coord_key1], traj_cols[coord_key2]]].to_numpy()
     
     if not keep_col_names:
        traj_cols[coord_key1] = DEFAULT_SCHEMA[coord_key1]
@@ -281,19 +314,29 @@ def summarize_stop(
         traj_cols[start_t_key] = traj_cols[t_key]
     
     # Compute stop statistics
-    coords = grouped_data[[traj_cols[coord_key1], traj_cols[coord_key2]]].to_numpy()
-    medoid = _medoid(coords, metric=metric)
+    # haversine helpers expect [lat, lon]; output keeps [lon, lat]
+    distance_coords = coords[:, ::-1] if use_lon_lat else coords
+    if coord_agg == 'centroid':
+        center = np.mean(coords, axis=0)
+        if use_lon_lat:
+            center[0] = circmean(coords[:, 0], low=-180, high=180)
+    elif coord_agg == 'medoid':
+        center = _medoid(distance_coords, metric=metric)
+        if use_lon_lat:
+            center = center[::-1]
+    else:
+        raise ValueError(f"Unknown coord_agg: {coord_agg}")
     end_time = grouped_data[traj_cols[t_key]].iloc[-1]
 
     stop_attr = {} # the pandas series for the output
-    stop_attr[traj_cols[coord_key1]] = medoid[0]
-    stop_attr[traj_cols[coord_key2]] = medoid[1]
+    stop_attr[traj_cols[coord_key1]] = center[0]
+    stop_attr[traj_cols[coord_key2]] = center[1]
     stop_attr[traj_cols[start_t_key]]  = grouped_data[traj_cols[t_key]].iloc[0]
 
     if complete_output:
         if traj_cols['ha'] in grouped_data.columns:
             stop_attr[traj_cols['ha']] = grouped_data[traj_cols['ha']].mean()
-        stop_attr['diameter'] = _diameter(coords, metric=metric)
+        stop_attr['diameter'] = _diameter(distance_coords, metric=metric)
         stop_attr['n_pings'] = len(grouped_data)
         stop_attr[traj_cols[end_t_key]] = end_time
         
@@ -321,6 +364,39 @@ def summarize_stop(
     return pd.Series(stop_attr, dtype="object")
 
 
+def summarize_stop_durations(data, labels, traj_cols=None, **kwargs):
+    """Calculate whole elapsed minutes for each non-noise cluster.
+
+    Parameters
+    ----------
+    data : pd.DataFrame
+        Input trajectory.
+    labels : pd.Series
+        Cluster labels aligned with the trajectory index; negative labels are noise.
+    traj_cols : dict, optional
+        Canonical-to-actual column mapping.
+    **kwargs
+        Additional column mappings.
+
+    Returns
+    -------
+    pd.Series
+        Duration in whole minutes, indexed by cluster ID and named
+        ``duration``. Only timestamps are needed; no spatial statistics are calculated.
+    """
+    t_key, use_datetime = loader._fallback_time_cols_dt(data.columns, traj_cols, kwargs)
+    traj_cols = loader._parse_traj_cols(data.columns, traj_cols, kwargs, warn=False)
+    spans = data.loc[labels >= 0, traj_cols[t_key]].groupby(
+        labels, sort=False
+    ).agg(['min', 'max'])
+    durations = spans['max'] - spans['min']
+    if use_datetime:
+        durations = durations // pd.Timedelta(minutes=1)
+    else:
+        durations = durations // 60
+    return durations.rename('duration')
+
+
 def summarize_stops(
     data,
     labels,
@@ -330,6 +406,8 @@ def summarize_stops(
     passthrough_agg=None,
     keep_col_names=True,
     traj_cols=None,
+    *,
+    coord_agg='centroid',
     **kwargs,
 ):
     """
@@ -342,7 +420,8 @@ def summarize_stops(
     labels : pd.Series
         Cluster label for each trajectory row, with ``-1`` denoting noise.
     complete_output : bool
-        Whether to include extended stop statistics.
+        Whether to include extended stop statistics. ``max_gap`` measures the
+        longest gap between consecutive pings assigned to the stop.
     dur_min : number, optional
         Minimum summarized stop duration to retain.
     passthrough_cols : list, optional
@@ -354,6 +433,10 @@ def summarize_stops(
         Whether to retain input coordinate and time column names.
     traj_cols : dict, optional
         Canonical-to-actual column mapping.
+    coord_agg : {'centroid', 'medoid'}, default 'centroid'
+        The medoid is the observed ping with the smallest total distance to
+        the other pings in the stop. The centroid is the coordinate-wise mean
+        of all pings in the stop, using a circular mean for longitude.
     **kwargs
         Additional column mappings.
 
@@ -362,6 +445,10 @@ def summarize_stops(
     pd.DataFrame
         One row per non-noise cluster.
     """
+    if "method" in kwargs:
+        raise TypeError("Use coord_agg to select the stop coordinates.")
+    if coord_agg not in ('medoid', 'centroid'):
+        raise ValueError(f"Unknown coord_agg: {coord_agg}")
     if passthrough_cols is None:
         passthrough_cols = []
 
@@ -375,7 +462,12 @@ def summarize_stops(
         **kwargs,
     )
 
-    merged = data.join(labels)
+    # Already aligned labels can be assigned by position, including duplicate indexes.
+    merged = (
+        data.assign(cluster=labels.array)
+        if labels.index.equals(data.index)
+        else data.join(labels)
+    )
     merged = merged[merged.cluster != -1]
     if merged.empty:
         return empty_stops
@@ -383,6 +475,7 @@ def summarize_stops(
     stops = merged.groupby('cluster', as_index=False, sort=False).apply(
         lambda group: summarize_stop(
             group,
+            coord_agg=coord_agg,
             complete_output=complete_output,
             traj_cols=traj_cols,
             keep_col_names=keep_col_names,
@@ -437,25 +530,25 @@ def summarize_stop_grid(
     t_key, use_datetime = loader._fallback_time_cols_dt(grouped_data.columns, traj_cols, kwargs)
 
     # 2) parse full mapping
-    cols = loader._parse_traj_cols(grouped_data.columns, traj_cols, kwargs, warn=False)
+    traj_cols = loader._parse_traj_cols(grouped_data.columns, traj_cols, kwargs, warn=False)
 
     # 3) decide output key names
-    start_key = 'start_datetime' if use_datetime else 'start_timestamp'
-    end_key   = 'end_datetime'   if use_datetime else 'end_timestamp'
+    start_t_key = 'start_datetime' if use_datetime else 'start_timestamp'
+    end_t_key   = 'end_datetime'   if use_datetime else 'end_timestamp'
 
     if keep_col_names:
-        cols[start_key] = cols[t_key]
-        cols[end_key]   = cols.get(end_key, end_key)
+        traj_cols[start_t_key] = traj_cols[t_key]
+        traj_cols[end_t_key]   = traj_cols.get(end_t_key, end_t_key)
     else:
-        cols[start_key] = start_key
-        cols[end_key]   = end_key
+        traj_cols[start_t_key] = start_t_key
+        traj_cols[end_t_key]   = end_t_key
 
     # 4) time bounds
-    times      = grouped_data[cols[t_key]]
+    times      = grouped_data[traj_cols[t_key]]
     start_ts   = times.iloc[0]
     end_ts     = times.iloc[-1]
     out = {
-        cols[start_key]: start_ts,
+        traj_cols[start_t_key]: start_ts,
     }
     
     # Always include duration (consistent with other algorithms)
@@ -466,7 +559,7 @@ def summarize_stop_grid(
     )
 
     if complete_output:
-        out[cols[end_key]] = end_ts
+        out[traj_cols[end_t_key]] = end_ts
         out['n_pings']    = len(grouped_data)
         diffs = times.diff().dropna()
         max_gap = (
@@ -479,7 +572,7 @@ def summarize_stop_grid(
 
     # 5) always pass through location_id & geometry & any others
     to_pass = set(passthrough_cols)
-    loc_col = cols['location_id']
+    loc_col = traj_cols['location_id']
     to_pass.add(loc_col)
     if 'geometry' in grouped_data.columns:
         to_pass.add('geometry')
@@ -556,7 +649,7 @@ def _get_empty_stop_df(data, complete_output, passthrough_cols, traj_cols, keep_
     if passthrough_cols is None:
         passthrough_cols = []
 
-    cols = loader._parse_traj_cols(data.columns, traj_cols, kwargs, warn=False)
+    traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs, warn=False)
 
     if is_grid_based:
         t_key, use_datetime = loader._fallback_time_cols_dt(data.columns, traj_cols, kwargs)
@@ -567,40 +660,40 @@ def _get_empty_stop_df(data, complete_output, passthrough_cols, traj_cols, keep_
     end_t_key = 'end_datetime' if use_datetime else 'end_timestamp'
 
     if keep_col_names:
-        cols[start_t_key] = cols[t_key]
+        traj_cols_temp[start_t_key] = traj_cols_temp[t_key]
     elif not is_grid_based:
-        cols[coord_key1] = DEFAULT_SCHEMA[coord_key1]
-        cols[coord_key2] = DEFAULT_SCHEMA[coord_key2]
+        traj_cols_temp[coord_key1] = DEFAULT_SCHEMA[coord_key1]
+        traj_cols_temp[coord_key2] = DEFAULT_SCHEMA[coord_key2]
 
     # start and end times mirror the input column, so a timezone survives summarization
-    time_dtype = data[cols[t_key]].dtype if use_datetime else SCHEMA_DTYPES[start_t_key]
+    time_dtype = data[traj_cols_temp[t_key]].dtype if use_datetime else SCHEMA_DTYPES[start_t_key]
 
     # the per-ping cluster label, kept so stops can be reconciled with labeled pings
     schema = {'cluster': SCHEMA_DTYPES['label']}
 
     if not is_grid_based:
-        schema[cols[coord_key1]] = SCHEMA_DTYPES[coord_key1]
-        schema[cols[coord_key2]] = SCHEMA_DTYPES[coord_key2]
+        schema[traj_cols_temp[coord_key1]] = SCHEMA_DTYPES[coord_key1]
+        schema[traj_cols_temp[coord_key2]] = SCHEMA_DTYPES[coord_key2]
 
-    schema[cols[start_t_key]] = time_dtype
+    schema[traj_cols_temp[start_t_key]] = time_dtype
 
     if is_grid_based:
         schema['duration'] = SCHEMA_DTYPES['duration']
         if complete_output:
-            schema[cols[end_t_key]] = time_dtype
+            schema[traj_cols_temp[end_t_key]] = time_dtype
             schema['n_pings'] = SCHEMA_DTYPES['n_pings']
             schema['max_gap'] = SCHEMA_DTYPES['max_gap']
-        loc_col = cols['location_id']
+        loc_col = traj_cols_temp['location_id']
         schema[loc_col] = data[loc_col].dtype if loc_col in data.columns else SCHEMA_DTYPES['location_id']
         if 'geometry' in data.columns:
             schema['geometry'] = 'object'
     else:
         if complete_output:
-            if cols['ha'] in data.columns:
-                schema[cols['ha']] = SCHEMA_DTYPES['ha']
+            if traj_cols_temp['ha'] in data.columns:
+                schema[traj_cols_temp['ha']] = SCHEMA_DTYPES['ha']
             schema['diameter'] = SCHEMA_DTYPES['diameter']
             schema['n_pings'] = SCHEMA_DTYPES['n_pings']
-            schema[cols[end_t_key]] = time_dtype
+            schema[traj_cols_temp[end_t_key]] = time_dtype
         schema['duration'] = SCHEMA_DTYPES['duration']
         if complete_output:
             schema['max_gap'] = SCHEMA_DTYPES['max_gap']

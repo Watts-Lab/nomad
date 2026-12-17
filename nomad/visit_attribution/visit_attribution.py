@@ -2,138 +2,137 @@ import geopandas as gpd
 import warnings
 import pandas as pd
 import pyproj
+import infomap
 import numpy as np
+from scipy import sparse
 from sklearn.cluster import DBSCAN
+from sklearn.neighbors import radius_neighbors_graph
 import nomad.io.base as loader
-from nomad.constants import EARTH_RADIUS_METERS
+from nomad.constants import DEFAULT_SCHEMA, EARTH_RADIUS_METERS
+from nomad.metrics.metrics import _centroid
 
 # TO DO: change to stops_to_poi
 def point_in_polygon(data, poi_table, method='centroid', data_crs=None, max_distance=0,
-                     cluster_label=None, location_id=None, recompute_location=True, traj_cols=None, **kwargs):
+                     cluster_label=None, location_id=None, recompute_location=True, traj_cols=None,
+                     weight_col=None, **kwargs):
     """
-    Assign each stop or cluster of pings in `data` to a polygon in `poi_table`, 
-    either by the cluster’s centroid location or by the most frequent polygon hit.
+    Assign stops or clusters of pings to polygons in `poi_table`.
 
     Parameters
     ----------
     data : pd.DataFrame or gpd.GeoDataFrame
-        A table of pings (with optional stop/duration columns) or stops, 
-        indexed by observation or cluster.
+        Pings or stops. An end time or duration identifies a stop table.
     poi_table : gpd.GeoDataFrame
         Polygons to match against, with CRS set and optional ID column.
     method : {'centroid', 'majority'}, default 'centroid'
-        ‘centroid’ uses each cluster’s mean point; ‘majority’ picks the polygon 
-        most often visited within each cluster (only for ping data).
+        'centroid' matches the cluster centroid to a polygon. 'majority'
+        matches each row separately and selects the polygon with the most
+        votes. Unmatched rows do not vote. For stops, ties go to the first
+        of the tied polygons visited in input order.
     data_crs : str or pyproj.CRS, optional
-        CRS for `data` when it is a plain DataFrame; ignored if `data` is a GeoDataFrame.
+        Coordinate reference system of the input coordinates.
     max_distance : float, default 0
-        Search radius for nearest‐neighbor fall-back; zero triggers strict 
-        point-in-polygon matching.
+        Use the nearest polygon within this distance. At zero, the
+        coordinates must fall inside a polygon.
     cluster_label : str, optional
-        Column name holding cluster IDs in ping data; inferred from `data` if absent.
+        Column identifying clusters within each user. For stops, pass
+        'location_cluster' to assign one polygon to each cluster of stops.
+        Without this argument, 'centroid' matches each stop's coordinates
+        independently and 'majority' raises ValueError. For pings, the
+        default is 'cluster_label' or 'cluster', in that order.
     location_id : str, optional
         Column in `poi_table` containing the output ID; uses the GeoDataFrame index if None.
     recompute_location : bool, default True
-        For labeled ping data, ignored for stop data. If False and a location column
-        (as determined by `location_id`) already exists in `data`, it will
-        be reused instead of overwritten.
-    traj_cols : list of str, optional
-        Names of the coordinate columns in `data` when it is a DataFrame.
+        For 'majority' on pings, set to False to reuse existing polygon IDs
+        in the column named by `location_id` (default 'location_id').
+    traj_cols : dict, optional
+        Trajectory-column mappings.
+    weight_col : str, optional
+        Column in `data` giving each stop's weight within a cluster, e.g.
+        'duration' or 'n_pings'. Weights apply to the coordinate mean for
+        'centroid' and are summed per polygon for 'majority'. By default,
+        each stop has equal weight. Only used for grouped stops.
     **kwargs
         Passed through to `poi_map` or the trajectory-column parser.
 
     Returns
     -------
     pd.Series
-        Indexed like `data`, giving the matched polygon ID for each stop or ping.
-        Points or clusters that fall outside every polygon or beyond `max_distance`
-        are set to NaN.
+        Polygon IDs indexed like `data`. All rows in a cluster receive the
+        same ID, including unmatched rows in a vote. Unassigned clusters
+        and clusters without a match receive a missing value.
     """
-    # check if it is stop table
-    coord_key1, coord_key2, use_lon_lat = loader._fallback_spatial_cols(data.columns, traj_cols, kwargs)   
-    traj_cols_outer = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
-    
-    end_col_present = loader._has_end_cols(data.columns, traj_cols_outer)
-    duration_col_present = loader._has_duration_cols(data.columns, traj_cols_outer)
-    is_stop_table = (end_col_present or duration_col_present)
+    traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
+    is_stop_table = (
+        loader._has_end_cols(data.columns, traj_cols_temp)
+        or loader._has_duration_cols(data.columns, traj_cols_temp)
+    )
+    if method not in ('centroid', 'majority'):
+        raise ValueError(f"Unknown visit attribution method '{method}'.")
+    if is_stop_table:
+        if cluster_label is None:
+            if method == 'majority':
+                raise ValueError("Method 'majority' on a stop table requires cluster_label, e.g. 'location_cluster'.")
+            return poi_map(data, poi_table, max_distance, data_crs, location_id, traj_cols, **kwargs)
+    elif not cluster_label:
+        if 'cluster_label' in data.columns:
+            cluster_label = 'cluster_label'
+        elif 'cluster' in data.columns:
+            cluster_label = 'cluster'
+        else:
+            raise ValueError("Argument cluster_label is required for visit attribution of labeled pings.")
+
+    group_cols = [cluster_label]
+    if traj_cols_temp['user_id'] in data.columns:
+        group_cols.append(traj_cols_temp['user_id'])
+
+    if method == 'centroid':
+        _, _, use_lon_lat = loader._fallback_spatial_cols(data.columns, traj_cols, kwargs)
+        coord_keys = ('latitude', 'longitude') if use_lon_lat else ('x', 'y')
+        coord_cols = [traj_cols_temp[key] for key in coord_keys]
 
     if is_stop_table:
-        # is stop table
-        if method=='majority':
-            raise TypeError("Method `majority' requires ping data with cluster labels,\
-                            but a stop table was provided")
-        elif method=='centroid':
-            stop_table = data.copy()
-            location = poi_map(
-                data=stop_table,
-                poi_table=poi_table,
-                max_distance=max_distance,
-                data_crs=data_crs,
-                location_id=location_id,
-                traj_cols=traj_cols,
-                **kwargs)
-
-            return location
-            
-        else:
-            raise ValueError(f"Method {method} not among implemented methods: `centroid' and `majority'")
-
-    else:
-        # is labeled pings
-        if not cluster_label: #try defaults and raise
-            if 'cluster_label' in data.columns:
-                cluster_label = 'cluster_label'
-            elif 'cluster' in data.columns:
-                cluster_label = 'cluster'
-            else:
-                raise ValueError(f"Argument `cluster_label` is required for visit attribution of labeled pings.")
-
-        loc_col = location_id if location_id is not None else "location_id"
-        clustered_pings = data.loc[data[cluster_label] != -1].copy()
-        if method=='majority': 
-            if recompute_location or (loc_col not in data.columns):
-                location = poi_map(
-                    data=clustered_pings,
-                    poi_table=poi_table,
-                    max_distance=max_distance,
-                    data_crs=data_crs,
-                    location_id=location_id,
-                    traj_cols=traj_cols,
-                    **kwargs
+        group = data.groupby(group_cols, sort=False, observed=True).ngroup().mask(
+            data[cluster_label].isin([-1, '-1'])
+        )
+        if method == 'centroid':
+            coords = data[coord_cols].to_numpy()
+            weights = data[weight_col].to_numpy() if weight_col is not None else None
+            centers = {
+                label: _centroid(
+                    coords[rows], metric='haversine' if use_lon_lat else 'euclidean',
+                    weight=weights[rows] if weights is not None else None,
                 )
-                loc_col = location.name
-                clustered_pings = clustered_pings.join(location)
-            
-            major = clustered_pings.groupby(cluster_label)[loc_col].agg(
-                lambda x: x.mode().iloc[0] if not x.mode().empty else None) 
-            
-            return data[[cluster_label]].join(major, on=cluster_label)[loc_col]
-            
-        elif method=='centroid': # should be medoid?
-            
-            if use_lon_lat:
-                warnings.warn("Spherical ('longitude', 'latitude') coordinates were passed. Centroids will not agree with geodetic distances")              
-                centr_data = clustered_pings.groupby(cluster_label).agg({traj_cols_outer['longitude']:'mean', traj_cols_outer['latitude']:'mean'})
-            else:
-                centr_data = clustered_pings.groupby(cluster_label).agg({traj_cols_outer['x']:'mean', traj_cols_outer['y']:'mean'})
-
-            location = poi_map(
-                data=centr_data,
-                poi_table=poi_table,
-                max_distance=max_distance,
-                data_crs=data_crs,
-                location_id=location_id,
-                traj_cols=traj_cols,
-                **kwargs)
-            loc_col = location.name
-            
-            return data[[cluster_label]].join(location, on=cluster_label)[loc_col]
-
+                for label, rows in data.groupby(group, sort=False).indices.items()
+            }
+            centers = pd.DataFrame.from_dict(centers, orient='index', columns=coord_cols)
+            locations = poi_map(centers, poi_table, max_distance, data_crs, location_id, traj_cols, **kwargs)
         else:
-            raise ValueError(f"Method {method} not among implemented methods: `centroid' and `majority'")
+            location = poi_map(data, poi_table, max_distance, data_crs, location_id, traj_cols, **kwargs)
+            weights = data[weight_col] if weight_col is not None else 1
+            votes = pd.DataFrame({'group': group, 'location': location, 'weight': weights})
+            # Keep polygons in input order so idxmax resolves ties by first match.
+            totals = votes.groupby(['group', 'location'], sort=False, observed=True, as_index=False)['weight'].sum()
+            winners = totals.groupby('group', sort=False)['weight'].idxmax()
+            locations = totals.loc[winners].set_index('group')['location'].rename(location.name)
+        return group.map(locations).rename(locations.name)
 
-    return None
-    
+    clustered_pings = data.loc[data[cluster_label] != -1]
+    if method == 'majority':
+        if not recompute_location and (location_id or 'location_id') in data.columns:
+            location = clustered_pings[location_id or 'location_id']
+        else:
+            location = poi_map(clustered_pings, poi_table, max_distance, data_crs, location_id, traj_cols, **kwargs)
+        locations = location.groupby([clustered_pings[col] for col in group_cols]).agg(
+            lambda x: x.mode().iloc[0] if not x.mode().empty else None)
+    else:
+        if use_lon_lat:
+            warnings.warn("Averaging longitude and latitude ignores the curvature of the Earth.")
+        centers = clustered_pings.groupby(group_cols)[coord_cols].mean()
+        locations = poi_map(centers, poi_table, max_distance, data_crs, location_id, traj_cols, **kwargs)
+    return data[group_cols].join(locations, on=group_cols)[locations.name]
+
+
 # change to point_in_polygon, move to filters.py
 def poi_map(data, poi_table, max_distance=0, data_crs=None, location_id=None, traj_cols=None, **kwargs):
     """
@@ -164,8 +163,11 @@ def poi_map(data, poi_table, max_distance=0, data_crs=None, location_id=None, tr
         `location_id` or `poi_table.index`). Points not contained or beyond `max_distance`
         yield NaN. When multiple polygons overlap a point, only the first match is kept.
     """
+    if data.index.has_duplicates:
+        raise ValueError("Duplicate indices in data. Reset the index before matching polygons.")
+
     # column name handling
-    traj_cols = loader._parse_traj_cols(data.columns, traj_cols, kwargs, defaults={})
+    traj_cols = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
         
     if poi_table.crs is None:
         raise ValueError(f"poi_table must have crs attribute for spatial join.")
@@ -430,11 +432,33 @@ def night_stops(stop_table, user='user', dawn_hour = 6, dusk_hour = 19, min_dwel
     return df_clipped.groupby(['id', 'location'], group_keys=False).apply(count_nights(dawn_hour, dusk_hour, min_dwell)).reset_index(drop=True)
 
 
+def _infomap_labels(coords, radius, metric, seed=123, num_trials=50):
+    """Infostop's location clustering: Infomap on a radius graph of coordinates."""
+    # Nodes: unique coordinates; counts = how many rows share each one.
+    points, inverse, counts = np.unique(coords, axis=0, return_inverse=True, return_counts=True)
+    # Edges: one per pair of nodes within `radius`. Weight: the larger count of
+    # the pair, so often-visited places pull in their neighbours.
+    edges = sparse.triu(radius_neighbors_graph(points, radius, metric=metric), k=1).tocoo()
+    weights = np.maximum(counts[edges.row], counts[edges.col])
+    # Isolated nodes stay out of the network, since Infomap could put a node
+    # without flow in any module, and keep their node id as their location.
+    # Linked nodes take their module id, offset so the two cannot collide.
+    labels = np.arange(len(points))
+    if edges.nnz:  # Infomap cannot run on an empty network
+        network = infomap.Network()
+        network.add_links(np.column_stack([edges.row, edges.col, weights]).astype(float))
+        result = infomap.run(network, directed=False, two_level=True, seed=seed, num_trials=num_trials)
+        for node, module in result.modules().items():
+            labels[node] = len(points) + module
+    return labels[inverse.ravel()]
+
+
 def _detect_locations(
     data,
     epsilon=100,
     min_pts=1,
     return_locations=False,
+    method='dbscan',
     algorithm=None,
     algorithm_kwargs=None,
     traj_cols=None,
@@ -449,14 +473,19 @@ def _detect_locations(
             "Location geometry summaries require projected coordinates"
         )
 
-    parsed_cols = loader._parse_traj_cols(
-        data.columns, traj_cols, kwargs, warn=False
+    column_overrides = loader._parse_traj_cols(
+        data.columns, traj_cols, kwargs, warn=False, defaults={}
     )
-    location_col = parsed_cols['location_id']
+    traj_cols_temp = loader._update_schema(DEFAULT_SCHEMA, column_overrides)
+    location_key = (
+        'location_cluster' if method == 'infomap' or 'location_cluster' in column_overrides
+        else 'location_id'
+    )
+    location_col = traj_cols_temp[location_key]
     if data.empty:
-        location_ids = pd.Series(index=data.index, dtype='Int64', name=location_col)
+        location_clusters = pd.Series(index=data.index, dtype='Int64', name=location_col)
         if not return_locations:
-            return location_ids
+            return location_clusters
 
         locations = gpd.GeoDataFrame(
             {
@@ -467,13 +496,21 @@ def _detect_locations(
             },
             geometry='center',
         )
-        return location_ids, locations
+        return location_clusters, locations
 
     coords = data[
-        [parsed_cols[coord_key1], parsed_cols[coord_key2]]
+        [traj_cols_temp[coord_key1], traj_cols_temp[coord_key2]]
     ].to_numpy(dtype='float64')
 
-    if algorithm is None:
+    if method == 'custom':
+        options = dict(algorithm_kwargs or {})
+        options['traj_cols'] = traj_cols_temp
+        labels = np.asarray(algorithm(data=data, **options))
+        if labels.ndim != 1 or len(labels) != len(data):
+            raise ValueError(
+                "Custom location-detection algorithms must return one label per row"
+            )
+    else:
         if use_lon_lat:
             cluster_coords = np.radians(coords[:, [1, 0]])
             cluster_epsilon = epsilon / EARTH_RADIUS_METERS
@@ -483,53 +520,35 @@ def _detect_locations(
             cluster_epsilon = epsilon
             metric = 'euclidean'
 
-        labels = DBSCAN(
-            eps=cluster_epsilon,
-            min_samples=min_pts,
-            metric=metric,
-            algorithm='ball_tree',
-        ).fit_predict(cluster_coords)
-    else:
-        options = dict(algorithm_kwargs or {})
-        options['traj_cols'] = parsed_cols
-        labels = np.asarray(algorithm(data=data, **options))
-        if labels.ndim != 1 or len(labels) != len(data):
-            raise ValueError(
-                "Custom location-detection algorithms must return one label per row"
+        if method == 'infomap':
+            labels = _infomap_labels(
+                cluster_coords, cluster_epsilon, metric, **(algorithm_kwargs or {})
             )
+        else:
+            labels = DBSCAN(
+                eps=cluster_epsilon,
+                min_samples=min_pts,
+                metric=metric,
+                algorithm='ball_tree',
+            ).fit_predict(cluster_coords)
 
     noise = pd.isna(labels)
     noise[~noise] = labels[~noise] == -1
-    location_ids = np.empty(len(labels), dtype='int64')
-    location_ids[~noise] = pd.factorize(labels[~noise], sort=False)[0]
-    next_location_id = location_ids[~noise].max() + 1 if (~noise).any() else 0
-    location_ids[noise] = np.arange(
-        next_location_id, next_location_id + noise.sum()
+    location_clusters = np.empty(len(labels), dtype='int64')
+    location_clusters[~noise] = pd.factorize(labels[~noise], sort=False)[0]
+    next_cluster = location_clusters[~noise].max() + 1 if (~noise).any() else 0
+    location_clusters[noise] = np.arange(
+        next_cluster, next_cluster + noise.sum()
     )
-    location_ids = pd.Series(location_ids, index=data.index, name=location_col)
+    location_clusters = pd.Series(location_clusters, index=data.index, name=location_col)
 
     if not return_locations:
-        return location_ids
+        return location_clusters
 
     locations = _summarize_locations(
-        data, location_ids, traj_cols=traj_cols, **kwargs
+        data, location_clusters, traj_cols=traj_cols, **kwargs
     )
-    return location_ids, locations
-
-
-def _detect_locations_multi_user(data, method, traj_cols):
-    """Validate planned multi-user methods before reporting them unimplemented."""
-    if method == 'infomap':
-        loader._has_user_cols(data.columns, traj_cols)
-        loader._has_spatial_cols(data.columns, traj_cols)
-        loader._has_time_cols(data.columns, traj_cols)
-        if not (
-            loader._has_end_cols(data.columns, traj_cols)
-            or loader._has_duration_cols(data.columns, traj_cols)
-        ):
-            raise ValueError("Infomap location detection requires a stop table")
-        raise NotImplementedError("Infomap location detection is not implemented")
-    raise NotImplementedError("Multi-user location detection is not implemented")
+    return location_clusters, locations
 
 
 def detect_locations(
@@ -544,80 +563,84 @@ def detect_locations(
     **kwargs
 ):
     """
-    Assign recurring-location IDs to coordinate points.
+    Cluster stops by their coordinates and return a cluster label for each stop.
 
     Parameters
     ----------
     data : pd.DataFrame
-        Coordinate points or stop rows with x/y or longitude/latitude columns.
+        Stop table with x/y or longitude/latitude columns.
     epsilon : float, default 100
-        Maximum distance between rows in the same location. Units match projected
+        Maximum distance between neighboring stops. Units match projected
         coordinates or are meters for longitude/latitude coordinates.
     min_pts : int, default 1
-        Minimum number of stops required to form a location
+        DBSCAN core threshold: minimum number of stops within ``epsilon``
+        of a stop, including the stop itself.
     return_locations : bool, default False
         If True, also return a GeoDataFrame summarizing each location. Location
         summaries currently require projected x/y coordinates.
-    method : {'dbscan', 'custom', 'infomap'}, default 'dbscan'
-        Location-detection method. Infomap is reserved for future multi-user
-        stop-table support and currently raises ``NotImplementedError``.
+    method : {'dbscan', 'infomap', 'custom'}, default 'dbscan'
+        With ``'infomap'``, stops within ``epsilon`` are linked and Infomap
+        clusters the resulting network. Only DBSCAN uses ``min_pts``.
     algorithm : callable, optional
         Location-detection callable required when ``method='custom'``. It must
         return one label per input row.
     algorithm_kwargs : dict, optional
-        Arguments for a custom location-detection callable.
+        Arguments for a custom location-detection callable, or ``seed`` and
+        ``num_trials`` for ``method='infomap'``.
     traj_cols : dict, optional
-        Column name mappings for coordinates and location_id.
+        Column name mappings for coordinates and the output label. Set
+        ``location_cluster`` to name the result for any method. DBSCAN and
+        custom methods also support the existing ``location_id`` mapping.
     **kwargs
         Additional arguments passed to column detection
 
     Returns
     -------
     pd.Series or tuple of (pd.Series, gpd.GeoDataFrame)
-        Location IDs aligned with ``data.index`` and, when requested, location
+        Stop cluster labels aligned with ``data.index`` and, when requested, location
         centers, extents, and row counts.
 
     Notes
     -----
-    Each noise row is retained as its own nonnegative location.
+    Infomap labels default to ``location_cluster``. DBSCAN and custom labels
+    default to ``location_id``.
+    Each stop labeled as noise receives its own cluster label.
     """
     if isinstance(data, gpd.GeoDataFrame):
         raise NotImplementedError("GeoDataFrame location clustering is not implemented")
     if not isinstance(data, pd.DataFrame):
         raise TypeError("data must be a pandas DataFrame")
 
-    parsed_cols = loader._parse_traj_cols(
+    traj_cols_temp = loader._parse_traj_cols(
         data.columns, traj_cols, kwargs, warn=False
     )
-    user_col = parsed_cols['user_id']
-    if method == 'infomap' or (
+    user_col = traj_cols_temp['user_id']
+    if (
         user_col in data.columns
         and data[user_col].nunique(dropna=False) > 1
     ):
-        return _detect_locations_multi_user(data, method, parsed_cols)
+        raise NotImplementedError("Multi-user location detection is not implemented")
 
-    if method == 'dbscan':
-        if algorithm is not None or algorithm_kwargs is not None:
-            raise ValueError(
-                "algorithm and algorithm_kwargs require method='custom'"
-            )
-        return _detect_locations(
-            data,
-            epsilon=epsilon,
-            min_pts=min_pts,
-            return_locations=return_locations,
-            traj_cols=traj_cols,
-            **kwargs,
-        )
-    if method != 'custom':
+    if method not in ('dbscan', 'infomap', 'custom'):
         raise NotImplementedError(
             f"detect_locations method '{method}' is not implemented"
         )
-    if algorithm is None:
+    if method == 'custom' and algorithm is None:
         raise ValueError("algorithm is required when method='custom'")
+    # Infomap takes its options through algorithm_kwargs.
+    if method != 'custom' and (
+        algorithm is not None
+        or (method == 'dbscan' and algorithm_kwargs is not None)
+    ):
+        raise ValueError(
+            "algorithm and algorithm_kwargs require method='custom'"
+        )
     return _detect_locations(
         data,
+        epsilon=epsilon,
+        min_pts=min_pts,
         return_locations=return_locations,
+        method=method,
         algorithm=algorithm,
         algorithm_kwargs=algorithm_kwargs,
         traj_cols=traj_cols,
@@ -625,19 +648,19 @@ def detect_locations(
     )
 
 
-def _summarize_locations(data, location_ids, traj_cols=None, **kwargs):
+def _summarize_locations(data, location_clusters, traj_cols=None, **kwargs):
     """Build center and extent geometries for assigned location IDs."""
     coord_key1, coord_key2, _ = loader._fallback_spatial_cols(
         data.columns, traj_cols, kwargs
     )
     traj_cols = loader._parse_traj_cols(data.columns, traj_cols, kwargs, warn=False)
-    location_col = location_ids.name
+    location_col = location_clusters.name
     coords = data[
         [traj_cols[coord_key1], traj_cols[coord_key2]]
     ].to_numpy(dtype='float64')
     location_rows = pd.DataFrame(
         {
-            location_col: location_ids.to_numpy(),
+            location_col: location_clusters.to_numpy(),
             '_coord1': coords[:, 0],
             '_coord2': coords[:, 1],
         }
@@ -656,7 +679,7 @@ def _summarize_locations(data, location_ids, traj_cols=None, **kwargs):
 
     # The convex hull records the observed spatial extent of each location.
     point_locations = gpd.GeoDataFrame(
-        {location_col: location_ids.to_numpy()},
+        {location_col: location_clusters.to_numpy()},
         geometry=gpd.points_from_xy(coords[:, 0], coords[:, 1]),
     )
     extents = point_locations.dissolve(by=location_col).geometry.convex_hull

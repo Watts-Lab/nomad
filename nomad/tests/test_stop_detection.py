@@ -39,11 +39,54 @@ from nomad.stop_detection.sequential_algs import (
     soc_labels_per_user,
     soc_per_user,
 )
+from nomad.stop_detection.infostop import (
+    infostop,
+    infostop_labels,
+    infostop_labels_per_user,
+    infostop_per_user,
+)
 from nomad.stop_detection import utils
 from nomad.stop_detection.preprocessing import _find_neighbors
 from nomad.stop_detection.utils import has_overlapping_stops
 from pandas.api.types import is_integer_dtype
 import numpy as np
+
+
+@pytest.mark.parametrize("stop_detection_alg", [ta_dbscan_labels, dbstop_labels])
+def test_density_labels_filter_short_stops(two_stop_traj, stop_detection_alg):
+    # Keep a 90-second stop followed by a 9.5-minute stop, preserving input indices.
+    data = pd.concat([two_stop_traj.iloc[:4], two_stop_traj.iloc[20:]])
+    kwargs = dict(dist_thresh=30, min_pts=2, time_thresh=5)
+    result = stop_detection_alg(data, return_cores=True, dur_min=5, **kwargs)
+
+    assert result.index.equals(data.index)
+    assert result["cluster"].tolist() == [-1] * 4 + [1] * 20
+    assert (result["core"].iloc[:4] == -1).all()
+    assert result["promotion_time"].iloc[:4].isna().all()
+    pd.testing.assert_series_equal(stop_detection_alg(data, dur_min=5, **kwargs), result["cluster"])
+    assert stop_detection_alg(data, **kwargs).tolist() == [0] * 4 + [1] * 20
+    assert stop_detection_alg(data, dur_min=0, **kwargs).tolist() == [0] * 4 + [1] * 20
+    assert (stop_detection_alg(data, dur_min=10, **kwargs) == -1).all()
+
+
+@pytest.mark.parametrize("stop_detection_alg,alg_per_user,alg_labels", [
+    (ta_dbscan, ta_dbscan_per_user, ta_dbscan_labels_per_user),
+    (dbstop, dbstop_per_user, dbstop_labels_per_user),
+])
+def test_density_duration_forwarding(two_stop_traj, stop_detection_alg, alg_per_user, alg_labels):
+    data = two_stop_traj.iloc[:4].assign(uid="a")
+    kwargs = dict(dist_thresh=30, min_pts=2, time_thresh=5, dur_min=1,
+                  traj_cols={"user_id": "uid"})
+
+    # The stop meets the one-minute threshold.
+    assert stop_detection_alg(data, **kwargs)["duration"].tolist() == [1]
+    assert alg_per_user(data, **kwargs)["duration"].tolist() == [1]
+    assert alg_labels(data, **kwargs).tolist() == [0] * 4
+    kwargs.pop("dur_min")
+    assert stop_detection_alg(data, **kwargs)["duration"].tolist() == [1]
+    assert alg_per_user(data, **kwargs)["duration"].tolist() == [1]
+    assert alg_labels(data, **kwargs).tolist() == [0] * 4
+
 
 @pytest.fixture
 def stop_test_params():
@@ -77,6 +120,11 @@ def shared_algo_registry():
             "stop_fn": detect_stops,
             "extra_kwargs": {"method": "centroid"},
         },
+        "sequential-medoid": {
+            "label_fn": detect_stops_labels,
+            "stop_fn": detect_stops,
+            "extra_kwargs": {"method": "medoid"},
+        },
     }
 
 
@@ -95,6 +143,11 @@ def coordinate_label_case_registry(stop_test_params):
             "fn": detect_stops_labels,
             "single_kwargs": {"dt_max": dt_max, "delta_roam": dist_thresh, "dur_min": 5, "method": "centroid"},
             "two_stop_kwargs": {"dt_max": 5, "delta_roam": dist_thresh, "dur_min": 5, "method": "centroid"},
+        },
+        "sequential-medoid": {
+            "fn": detect_stops_labels,
+            "single_kwargs": {"dt_max": dt_max, "delta_roam": dist_thresh, "dur_min": 5, "method": "medoid"},
+            "two_stop_kwargs": {"dt_max": 5, "delta_roam": dist_thresh, "dur_min": 5, "method": "medoid"},
         },
         "lachesis": {
             "fn": lachesis_labels,
@@ -124,6 +177,11 @@ def coordinate_label_case_registry(stop_test_params):
             "fn": hdbscan_labels,
             "single_kwargs": {"time_thresh": dt_max, "min_pts": min_pts, "min_cluster_size": 2, "dur_min": 5},
             "two_stop_kwargs": {"time_thresh": 5, "min_pts": 3, "min_cluster_size": 3, "dur_min": 5},
+        },
+        "infostop": {
+            "fn": infostop_labels,
+            "single_kwargs": {"dt_max": dt_max, "r1": dist_thresh, "r2": dist_thresh, "dur_min": 5},
+            "two_stop_kwargs": {"dt_max": 5, "r1": dist_thresh, "r2": dist_thresh, "dur_min": 5},
         },
     }
 
@@ -224,6 +282,10 @@ def latlon_xy_consistency_case_registry():
                 "time_thresh": 60,
             },
         },
+        "infostop": {
+            "fn": infostop,
+            "kwargs": {"r1": 20, "r2": 30},
+        },
     }
 
 
@@ -297,6 +359,12 @@ def label_concat_case_registry(stop_test_params):
             "traj_cols": {"timestamp": "timestamp", "x": "x", "y": "y"},
             "supports_return_cores": True,
         },
+        "infostop": {
+            "fn": infostop_labels,
+            "kwargs": {"r1": dist_thresh, "r2": dist_thresh, "dt_max": dt_max, "dur_min": 5},
+            "traj_cols": {"timestamp": "timestamp", "x": "x", "y": "y"},
+            "supports_return_cores": False,
+        },
         "grid-based": {
             "fn": grid_based_labels,
             "kwargs": {"time_thresh": dt_max, "min_cluster_size": 2, "dur_min": 5},
@@ -336,6 +404,10 @@ def stop_df_schema_case_registry():
         "hdbscan": {
             "fn": st_hdbscan,
             "kwargs": {"time_thresh": 60},
+        },
+        "infostop": {
+            "fn": infostop,
+            "kwargs": {"r1": 20, "r2": 30},
         },
     }
 
@@ -384,6 +456,12 @@ def per_user_wrapper_case_registry():
             "label_fn": detect_stops_labels_per_user,
             "single_user_label_fn": detect_stops_labels,
             "kwargs": {"dt_max": 60, "delta_roam": 100, "dur_min": 5, "method": "sliding"},
+        },
+        "infostop": {
+            "stop_fn": infostop_per_user,
+            "label_fn": infostop_labels_per_user,
+            "single_user_label_fn": infostop_labels,
+            "kwargs": {"r1": 20, "r2": 30, "dt_max": 60, "dur_min": 5},
         },
     }
 
@@ -553,6 +631,7 @@ def _assert_two_stops(labels):
         pytest.param("tadbscan", id="tadbscan"),
         pytest.param("seqscan", id="seqscan"),
         pytest.param("hdbscan", id="hdbscan"),
+        pytest.param("infostop", id="infostop"),
     ],
 )
 @pytest.mark.parametrize(
@@ -591,11 +670,13 @@ def test_stop_output_is_valid_stop_df(base_df, stop_df_schema_case_registry, sto
     [
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
         pytest.param("lachesis", id="lachesis"),
         pytest.param("dbstop", id="dbstop"),
         pytest.param("tadbscan", id="tadbscan"),
         pytest.param("seqscan", id="seqscan"),
         pytest.param("hdbscan", id="hdbscan"),
+        pytest.param("infostop", id="infostop"),
     ],
 )
 def test_coordinate_label_algorithms_single_stop_fixture(
@@ -618,12 +699,14 @@ def test_coordinate_label_algorithms_single_stop_fixture(
     [
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
         pytest.param("lachesis", id="lachesis"),
         pytest.param("dbstop", id="dbstop"),
         pytest.param("tadbscan", id="tadbscan"),
         pytest.param("seqscan", id="seqscan"),
         pytest.param("hdbscan", id="hdbscan"),
         pytest.param("soc", id="soc"),
+        pytest.param("infostop", id="infostop"),
     ],
 )
 def test_coordinate_label_algorithms_two_stop_fixture(
@@ -666,6 +749,7 @@ def test_hdbscan_respects_explicit_xy_column_names(two_stop_traj):
         pytest.param("lachesis", id="lachesis"),
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
     ],
 )
 def test_labels_single_stop_shared(simple_traj, stop_test_params, shared_algo_registry, algo_name):
@@ -688,6 +772,7 @@ def test_labels_single_stop_shared(simple_traj, stop_test_params, shared_algo_re
         pytest.param("lachesis", id="lachesis"),
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
     ],
 )
 def test_labels_too_sparse_shared(simple_traj, stop_test_params, shared_algo_registry, algo_name):
@@ -709,6 +794,7 @@ def test_labels_too_sparse_shared(simple_traj, stop_test_params, shared_algo_reg
         pytest.param("lachesis", id="lachesis"),
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
     ],
 )
 def test_labels_insufficient_duration_shared(simple_traj, stop_test_params, shared_algo_registry, algo_name):
@@ -730,6 +816,7 @@ def test_labels_insufficient_duration_shared(simple_traj, stop_test_params, shar
         pytest.param("lachesis", id="lachesis"),
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
     ],
 )
 def test_number_labels_matches_stop_count_shared(single_user_df, shared_algo_registry, algo_name):
@@ -801,6 +888,29 @@ def test_seqscan_labels_filters_on_mapped_user_column():
 
     assert labels.index.tolist() == [0, 1, 2]
     assert labels.tolist() == [0, 0, 0]
+
+
+def test_lachesis_measures_lon_lat_distances_in_meters():
+    # 0.0007 degrees of longitude at 60N is about 39 m, within delta_roam.
+    data = pd.DataFrame({
+        "longitude": np.tile([0., 0.0007], 5),
+        "latitude": 60.,
+        "timestamp": np.arange(10) * 180,
+    })
+    assert lachesis_labels(data, dt_max=60, delta_roam=50).tolist() == [0] * 10
+
+
+@pytest.mark.parametrize("method", ["sliding", "centroid", "medoid"])
+def test_detect_stops_measures_lon_lat_distances_in_meters(method):
+    # Alternating pings 39 m apart form a stop; 1 km apart they do not.
+    near, far = [pd.DataFrame({
+        "longitude": np.tile([0., step], 5),
+        "latitude": 60.,
+        "timestamp": np.arange(10) * 180,
+    }) for step in (0.0007, 0.018)]
+    kwargs = dict(delta_roam=50, dt_max=60, dur_min=5, method=method)
+    assert detect_stops_labels(near, **kwargs).tolist() == [0] * 10
+    assert detect_stops_labels(far, **kwargs).tolist() == [-1] * 10
 
 
 def test_lachesis_accepts_gap_equal_to_dt_max():
@@ -1002,6 +1112,181 @@ def test_sequential_ground_truth(agent_traj_ground_truth):
     num_clusters = sum(sequential_out.unique() > -1)
     assert 2 <= num_clusters <= 5, f"Expected 2-5 stops, got {num_clusters}"
 
+def test_sequential_noise_tolerance_disabled():
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 1200],
+        "x": [0.0, 0.0, 120.0, 0.0, 0.0],
+        "y": [0.0] * 5,
+    })
+
+    labels = detect_stops_labels(
+        data, delta_roam=100, dt_max=15, dur_min=5,
+        max_distance_threshold=None,
+    )
+
+    assert labels.tolist() == [0, 0, -1, 1, 1]
+
+def test_sequential_noise_tolerance_multiple_pings():
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 1200],
+        "x": [0.0, 0.0, 120.0, 130.0, 0.0],
+        "y": [0.0] * 5,
+    })
+
+    labels = detect_stops_labels(
+        data, delta_roam=100, dt_max=15, dur_min=5,
+        max_distance_threshold=150,
+    )
+
+    assert labels.tolist() == [0, 0, -1, -1, 0]
+
+def test_sequential_noise_tolerance_prevents_drift():
+    # Each step is within 150, but 240 is outside the anchor's tolerance.
+    # The two outliers are also too far apart to form their own stop.
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 1200, 1500],
+        "x": [0.0, 0.0, 120.0, 240.0, 0.0, 0.0],
+        "y": [0.0] * 6,
+    })
+
+    labels = detect_stops_labels(
+        data, delta_roam=100, dt_max=15, dur_min=5,
+        max_distance_threshold=150,
+    )
+
+    assert labels.tolist() == [0, 0, -1, -1, 1, 1]
+
+
+@pytest.mark.parametrize("method", ["sliding", "centroid"])
+def test_sequential_noise_tolerance_uses_anchor(method):
+    # 200 is near the last member (80), but beyond both anchors (0 and 40).
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 1200],
+        "x": [0.0, 80.0, 200.0, 0.0, 0.0],
+        "y": [0.0] * 5,
+    })
+    labels = detect_stops_labels(
+        data, method=method, delta_roam=100, max_distance_threshold=150,
+    )
+    assert labels.tolist() == [0, 0, -1, 1, 1]
+
+
+@pytest.mark.parametrize("departure", [[], [400.0]])
+def test_sequential_noise_tolerance_preserves_nearby_stop(departure):
+    x = [0.0, 0.0, 120.0, 120.0] + departure
+    data = pd.DataFrame({
+        "timestamp": np.arange(len(x)) * 300,
+        "x": x,
+        "y": 0.0,
+    })
+    labels = detect_stops_labels(data, delta_roam=100, max_distance_threshold=150)
+    assert labels.tolist() == [0, 0, 1, 1] + [-1] * len(departure)
+
+
+def test_sequential_noise_tolerance_uses_running_centroid():
+    # 180 is within 150 of the centroid (40), but not the first point.
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900],
+        "x": [0.0, 80.0, 180.0, 0.0],
+        "y": [0.0] * 4,
+    })
+    labels = detect_stops_labels(
+        data, method="centroid", delta_roam=100, max_distance_threshold=150,
+    )
+    assert labels.tolist() == [0, 0, -1, 0]
+
+
+def test_sequential_noise_tolerance_reconsiders_outliers_after_gap():
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 2100],
+        "x": [0.0, 0.0, 120.0, 140.0, 0.0],
+        "y": [0.0] * 5,
+    })
+    labels = detect_stops_labels(data, dt_max=15, max_distance_threshold=150)
+    assert labels.tolist() == [0, 0, 1, 1, -1]
+
+
+def test_sequential_noise_tolerance_centroid_count_after_skip():
+    # After skipping 120, the mean of 0 and 90 is 45, so 140 is in range.
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900],
+        "x": [0.0, 120.0, 90.0, 140.0],
+        "y": 0.0,
+    })
+    labels = detect_stops_labels(data, method="centroid", max_distance_threshold=150)
+    assert labels.tolist() == [0, -1, 0, 0]
+
+
+def test_sequential_noise_tolerance_retries_short_candidate():
+    data = pd.DataFrame({
+        "timestamp": [0, 60, 240, 360],
+        "x": [0.0, 80.0, 160.0, 160.0],
+        "y": 0.0,
+    })
+    labels = detect_stops_labels(data, max_distance_threshold=150)
+    assert labels.tolist() == [-1, 0, 0, 0]
+
+
+def test_sequential_noise_tolerance_retries_skipped_ping():
+    # The first candidate is too short. Its skipped ping starts a valid stop.
+    data = pd.DataFrame({
+        "timestamp": [0, 60, 120, 240, 360],
+        "x": [0.0, 120.0, 0.0, 200.0, 120.0],
+        "y": 0.0,
+    })
+    labels = detect_stops_labels(data, max_distance_threshold=150)
+    assert labels.tolist() == [-1, 0, -1, 0, 0]
+
+
+def test_sequential_noise_tolerance_duration():
+    data = pd.DataFrame({
+        "timestamp": [0, 60, 300, 540],
+        "x": [0.0, 0.0, 120.0, 130.0],
+        "y": [0.0] * 4,
+    })
+
+    labels = detect_stops_labels(
+        data, delta_roam=100, dt_max=15, dur_min=5,
+        max_distance_threshold=150,
+    )
+
+    assert labels.tolist() == [-1, -1, -1, -1]
+
+def test_sequential_noise_tolerance_centroid():
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900],
+        "x": [0.0, 0.0, 120.0, -90.0],
+        "y": [0.0] * 4,
+    })
+
+    labels = detect_stops_labels(
+        data, delta_roam=100, dt_max=15, dur_min=5,
+        method="centroid",
+        max_distance_threshold=150,
+    )
+
+    assert labels.tolist() == [0, 0, -1, 0]
+
+def test_sequential_noise_tolerance_stop_summary():
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 1200],
+        "x": [0.0, 0.0, 120.0, 130.0, 0.0],
+        "y": [0.0] * 5,
+    })
+
+    stops = detect_stops(
+        data,
+        delta_roam=100,
+        dt_max=15,
+        dur_min=5,
+        max_distance_threshold=150,
+        complete_output=True,
+    )
+
+    assert len(stops) == 1
+    assert stops["n_pings"].iloc[0] == 3
+    assert stops["duration"].iloc[0] == 20
+    assert stops["x"].iloc[0] == 0.0
 
 @pytest.mark.parametrize(
     "algo_name",
@@ -1013,6 +1298,7 @@ def test_sequential_ground_truth(agent_traj_ground_truth):
         pytest.param("lachesis", id="lachesis"),
         pytest.param("soc", id="soc"),
         pytest.param("sequential", id="sequential"),
+        pytest.param("infostop", id="infostop"),
     ],
 )
 @pytest.mark.parametrize(
@@ -1049,6 +1335,7 @@ def test_per_user_wrapper_outputs_valid_stop_df(per_user_test_data, per_user_wra
         pytest.param("lachesis", id="lachesis"),
         pytest.param("soc", id="soc"),
         pytest.param("sequential", id="sequential"),
+        pytest.param("infostop", id="infostop"),
     ],
 )
 @pytest.mark.parametrize(
@@ -1133,6 +1420,7 @@ def test_sequential_temporal_gap_breaks_stop(simple_traj, stop_test_params):
         pytest.param("seqscan", id="seqscan"),
         pytest.param("hdbscan", id="hdbscan"),
         pytest.param("soc", id="soc"),
+        pytest.param("infostop", id="infostop"),
     ],
 )
 def test_stop_detection_latlon_vs_xy_consistency(base_df, latlon_xy_consistency_case_registry, algo_name):
@@ -1219,6 +1507,7 @@ def test_density_label_algorithms_latlon_vs_xy_consistency(base_df, latlon_xy_la
         pytest.param("hdbscan", False, id="hdbscan-series"),
         pytest.param("hdbscan", True, id="hdbscan-cores"),
         pytest.param("grid-based", False, id="grid-based-series"),
+        pytest.param("infostop", False, id="infostop-series"),
     ],
 )
 def test_label_concat_with_empty_input_preserves_schema(
@@ -1265,7 +1554,7 @@ def test_label_concat_with_empty_input_preserves_schema(
 
 @pytest.mark.parametrize("tz", ["UTC", "America/New_York"])
 @pytest.mark.parametrize(
-    "label_function,kwargs",
+    "stop_detection_alg,kwargs",
     [
         pytest.param(
             dbstop_labels,
@@ -1279,7 +1568,7 @@ def test_label_concat_with_empty_input_preserves_schema(
         ),
     ],
 )
-def test_daily_buckets_with_empty_day_preserve_dtypes(label_function, kwargs, tz):
+def test_daily_buckets_with_empty_day_preserve_dtypes(stop_detection_alg, kwargs, tz):
     times = pd.to_datetime(
         [0, 60, 120, 3 * 86400, 3 * 86400 + 60, 3 * 86400 + 120], unit="s", utc=True
     ).tz_convert(tz)
@@ -1289,9 +1578,9 @@ def test_daily_buckets_with_empty_day_preserve_dtypes(label_function, kwargs, tz
     assert any(group.empty for group in buckets)
 
     combined = pd.concat(
-        [label_function(group, datetime="datetime", x="x", y="y", **kwargs) for group in buckets]
+        [stop_detection_alg(group, datetime="datetime", x="x", y="y", **kwargs) for group in buckets]
     )
-    reference = label_function(data, datetime="datetime", x="x", y="y", **kwargs)
+    reference = stop_detection_alg(data, datetime="datetime", x="x", y="y", **kwargs)
 
     assert len(combined) == len(data)
     if isinstance(combined, pd.DataFrame):
@@ -1550,6 +1839,22 @@ def empty_complete_case_registry():
             },
             "expected_cols": {'longitude', 'latitude', 'timestamp', 'diameter', 'n_pings', 'end_timestamp', 'duration', 'max_gap'},
         },
+        "infostop": {
+            "fn": infostop,
+            "kwargs": {
+                "r1": 25,
+                "r2": 25,
+                "dur_min": 5,
+                "complete_output": True,
+                "traj_cols": {
+                    'timestamp': 'timestamp',
+                    'longitude': 'longitude',
+                    'latitude': 'latitude',
+                    'user_id': 'user_id',
+                },
+            },
+            "expected_cols": {'longitude', 'latitude', 'timestamp', 'diameter', 'n_pings', 'end_timestamp', 'duration', 'max_gap', 'location_cluster', 'user_id'},
+        },
     }
 
 
@@ -1689,6 +1994,22 @@ def empty_xy_case_registry():
             },
             "expected_cols": {'x', 'y', 'timestamp', 'duration'},
         },
+        "infostop": {
+            "fn": infostop,
+            "kwargs": {
+                "r1": 25,
+                "r2": 25,
+                "dur_min": 5,
+                "complete_output": False,
+                "traj_cols": {
+                    'timestamp': 'timestamp',
+                    'x': 'x',
+                    'y': 'y',
+                    'user_id': 'user_id',
+                },
+            },
+            "expected_cols": {'x', 'y', 'timestamp', 'duration', 'location_cluster', 'user_id'},
+        },
     }
 
 
@@ -1703,6 +2024,7 @@ def empty_xy_case_registry():
         pytest.param("tadbscan", id="tadbscan"),
         pytest.param("dbstop", id="dbstop"),
         pytest.param("seqscan", id="seqscan"),
+        pytest.param("infostop", id="infostop"),
     ],
 )
 def test_empty_dataframe_complete_output(empty_traj, empty_complete_case_registry, algo_name):
@@ -1725,6 +2047,7 @@ def test_empty_dataframe_complete_output(empty_traj, empty_complete_case_registr
         pytest.param("tadbscan", id="tadbscan"),
         pytest.param("dbstop", id="dbstop"),
         pytest.param("seqscan", id="seqscan"),
+        pytest.param("infostop", id="infostop"),
     ],
 )
 def test_empty_dataframe_xy_output(empty_traj_xy, empty_xy_case_registry, algo_name):
