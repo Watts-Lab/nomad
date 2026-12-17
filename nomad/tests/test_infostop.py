@@ -187,6 +187,71 @@ def buildings():
     )
 
 
+def test_stop_centroid_weights_by_duration_within_user(buildings):
+    stops = pd.DataFrame({
+        "user_id": [1, 1, 2, 2, 2],
+        "location_cluster": 0,
+        "east": [0., 100., 0., 0., 100.],
+        "north": 0.,
+        "minutes": [1, 30, 15, 15, 1],
+    }, index=[5, 6, 7, 8, 9])
+    options = dict(location_id="building_id", data_crs="EPSG:3857",
+                   traj_cols={"x": "east", "y": "north", "duration": "minutes"})
+
+    direct = point_in_polygon(stops, buildings, **options)
+    grouped = point_in_polygon(stops, buildings, cluster_label="location_cluster", weight_col="minutes", **options)
+    unweighted = point_in_polygon(stops, buildings, cluster_label="location_cluster", **options)
+    assert unweighted.isna().all()
+
+    assert direct.tolist() == ["home", "work", "home", "home", "work"]
+    assert grouped.tolist() == ["work", "work", "home", "home", "home"]
+    assert grouped.index.equals(stops.index)
+
+
+def test_stop_majority_rejects_duplicate_indices(buildings):
+    stops = pd.DataFrame({
+        "x": [0., 100.], "y": 0., "duration": 10, "location_cluster": [0, 1],
+    }, index=[0, 0])
+    with pytest.raises(ValueError, match="Duplicate indices"):
+        point_in_polygon(stops, buildings, method="majority", cluster_label="location_cluster",
+                         location_id="building_id", data_crs="EPSG:3857")
+
+
+@pytest.mark.parametrize("weight_col, expected", [
+    (None, ["work"] * 2 + ["home"] * 3),
+    ("n_pings", ["work"] * 5),
+    ("duration", ["home"] * 5),
+])
+def test_stop_majority_uses_first_match_for_tied_votes(buildings, weight_col, expected):
+    stops = pd.DataFrame({
+        "x": [100., 0., 0., 100., 0.],
+        "y": 0.,
+        "location_cluster": [0, 0, 1, 1, 1],
+        "start_timestamp": np.arange(5) * 3600,
+        "duration": [5, 30, 10, 15, 10],
+        "n_pings": [4, 4, 2, 9, 3],
+    })
+    location = point_in_polygon(
+        stops, buildings, method="majority", cluster_label="location_cluster",
+        weight_col=weight_col, location_id="building_id", data_crs="EPSG:3857",
+    )
+    assert location.tolist() == expected
+
+
+def test_stop_centroid_uses_spherical_mean_across_antimeridian():
+    stops = pd.DataFrame({
+        "latitude": 0., "longitude": [179., -179.], "location_cluster": 0,
+        "start_datetime": pd.to_datetime(["2025-01-01", "2025-01-02"]),
+    })
+    stops["end_datetime"] = stops["start_datetime"] + pd.Timedelta(hours=1)
+    stops["n_pings"] = [3, 1]
+    buildings = gpd.GeoDataFrame({"building_id": ["A"]}, geometry=[box(179.4, -1, 179.6, 1)], crs=4326)
+    location = point_in_polygon(
+        stops, buildings, cluster_label="location_cluster", location_id="building_id", weight_col="n_pings", data_crs=4326,
+    )
+    assert location.tolist() == ["A", "A"]
+
+
 def test_majority_maps_stop_clusters_to_polygons(buildings):
     # Cluster 0 has two stops in "home" and one outside; cluster 1 falls in no polygon.
     stops = pd.DataFrame({

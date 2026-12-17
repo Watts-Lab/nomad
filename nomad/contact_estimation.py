@@ -332,7 +332,7 @@ def overlapping_visits(left, right, match_location=False, traj_cols=None, right_
     else:
         right_schema_input = right_traj_cols
         right_kwargs = {}
-    temp_traj_cols = loader._parse_traj_cols(right.columns, right_schema_input, right_kwargs)
+    traj_cols_temp = loader._parse_traj_cols(right.columns, right_schema_input, right_kwargs)
     right_schema_hint = ""
     if right_traj_cols is None:
         right_schema_hint = (
@@ -342,9 +342,9 @@ def overlapping_visits(left, right, match_location=False, traj_cols=None, right_
         )
 
     left_uid_key = traj_cols["user_id"]
-    right_uid_key = temp_traj_cols["user_id"]
+    right_uid_key = traj_cols_temp["user_id"]
     left_loc_key = traj_cols["location_id"]
-    right_loc_key = temp_traj_cols["location_id"]
+    right_loc_key = traj_cols_temp["location_id"]
 
     loader._has_time_cols(left.columns, traj_cols)
     if right_traj_cols is None:
@@ -355,7 +355,7 @@ def overlapping_visits(left, right, match_location=False, traj_cols=None, right_
             time_keys = ["datetime", "start_datetime", "timestamp", "start_timestamp"]
 
         right_has_time = any(
-            temp_traj_cols[key] in right.columns
+            traj_cols_temp[key] in right.columns
             for key in time_keys
         )
         if not right_has_time:
@@ -367,7 +367,7 @@ def overlapping_visits(left, right, match_location=False, traj_cols=None, right_
                 + right_schema_hint
             )
     else:
-        loader._has_time_cols(right.columns, temp_traj_cols)
+        loader._has_time_cols(right.columns, traj_cols_temp)
 
     if left_loc_key not in left.columns:
         raise ValueError(
@@ -397,8 +397,8 @@ def overlapping_visits(left, right, match_location=False, traj_cols=None, right_
     left_e_t_key = traj_cols["end_datetime" if left_use_datetime else "end_timestamp"]
 
     right_t_name, right_use_datetime = loader._fallback_time_cols_dt(right.columns, right_schema_input, right_kwargs)
-    right_t_key = temp_traj_cols[right_t_name]
-    right_e_t_key = temp_traj_cols["end_datetime" if right_use_datetime else "end_timestamp"]
+    right_t_key = traj_cols_temp[right_t_name]
+    right_e_t_key = traj_cols_temp["end_datetime" if right_use_datetime else "end_timestamp"]
 
     if not (loader._has_end_cols(left.columns, traj_cols) or loader._has_duration_cols(left.columns, traj_cols)):
         raise ValueError(
@@ -406,7 +406,7 @@ def overlapping_visits(left, right, match_location=False, traj_cols=None, right_
                 list(left.columns)
             )
         )
-    if not (loader._has_end_cols(right.columns, temp_traj_cols) or loader._has_duration_cols(right.columns, temp_traj_cols)):
+    if not (loader._has_end_cols(right.columns, traj_cols_temp) or loader._has_duration_cols(right.columns, traj_cols_temp)):
         raise ValueError(
             "Missing required (end or duration) temporal columns for right visits dataframe in columns {}.{}".format(
                 list(right.columns),
@@ -421,9 +421,9 @@ def overlapping_visits(left, right, match_location=False, traj_cols=None, right_
             left[left_e_t_key] = left[left_t_key] + left[traj_cols["duration"]] * 60
     if right_e_t_key not in right.columns:
         if right_use_datetime:
-            right[right_e_t_key] = right[right_t_key] + pd.to_timedelta(right[temp_traj_cols["duration"]], unit="m")
+            right[right_e_t_key] = right[right_t_key] + pd.to_timedelta(right[traj_cols_temp["duration"]], unit="m")
         else:
-            right[right_e_t_key] = right[right_t_key] + right[temp_traj_cols["duration"]] * 60
+            right[right_e_t_key] = right[right_t_key] + right[traj_cols_temp["duration"]] * 60
 
     if left_use_datetime:
         left["temp_t_key"] = filters.to_timestamp(left[left_t_key])
