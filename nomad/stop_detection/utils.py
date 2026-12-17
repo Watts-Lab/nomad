@@ -514,25 +514,25 @@ def summarize_stop_grid(
     t_key, use_datetime = loader._fallback_time_cols_dt(grouped_data.columns, traj_cols, kwargs)
 
     # 2) parse full mapping
-    cols = loader._parse_traj_cols(grouped_data.columns, traj_cols, kwargs, warn=False)
+    traj_cols = loader._parse_traj_cols(grouped_data.columns, traj_cols, kwargs, warn=False)
 
     # 3) decide output key names
     start_t_key = 'start_datetime' if use_datetime else 'start_timestamp'
     end_t_key   = 'end_datetime'   if use_datetime else 'end_timestamp'
 
     if keep_col_names:
-        cols[start_t_key] = cols[t_key]
-        cols[end_t_key]   = cols.get(end_t_key, end_t_key)
+        traj_cols[start_t_key] = traj_cols[t_key]
+        traj_cols[end_t_key]   = traj_cols.get(end_t_key, end_t_key)
     else:
-        cols[start_t_key] = start_t_key
-        cols[end_t_key]   = end_t_key
+        traj_cols[start_t_key] = start_t_key
+        traj_cols[end_t_key]   = end_t_key
 
     # 4) time bounds
-    times      = grouped_data[cols[t_key]]
+    times      = grouped_data[traj_cols[t_key]]
     start_ts   = times.iloc[0]
     end_ts     = times.iloc[-1]
     out = {
-        cols[start_t_key]: start_ts,
+        traj_cols[start_t_key]: start_ts,
     }
     
     # Always include duration (consistent with other algorithms)
@@ -543,7 +543,7 @@ def summarize_stop_grid(
     )
 
     if complete_output:
-        out[cols[end_t_key]] = end_ts
+        out[traj_cols[end_t_key]] = end_ts
         out['n_pings']    = len(grouped_data)
         diffs = times.diff().dropna()
         max_gap = (
@@ -556,7 +556,7 @@ def summarize_stop_grid(
 
     # 5) always pass through location_id & geometry & any others
     to_pass = set(passthrough_cols)
-    loc_col = cols['location_id']
+    loc_col = traj_cols['location_id']
     to_pass.add(loc_col)
     if 'geometry' in grouped_data.columns:
         to_pass.add('geometry')
@@ -633,7 +633,7 @@ def _get_empty_stop_df(data, complete_output, passthrough_cols, traj_cols, keep_
     if passthrough_cols is None:
         passthrough_cols = []
 
-    cols = loader._parse_traj_cols(data.columns, traj_cols, kwargs, warn=False)
+    traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs, warn=False)
 
     if is_grid_based:
         t_key, use_datetime = loader._fallback_time_cols_dt(data.columns, traj_cols, kwargs)
@@ -644,40 +644,40 @@ def _get_empty_stop_df(data, complete_output, passthrough_cols, traj_cols, keep_
     end_t_key = 'end_datetime' if use_datetime else 'end_timestamp'
 
     if keep_col_names:
-        cols[start_t_key] = cols[t_key]
+        traj_cols_temp[start_t_key] = traj_cols_temp[t_key]
     elif not is_grid_based:
-        cols[coord_key1] = DEFAULT_SCHEMA[coord_key1]
-        cols[coord_key2] = DEFAULT_SCHEMA[coord_key2]
+        traj_cols_temp[coord_key1] = DEFAULT_SCHEMA[coord_key1]
+        traj_cols_temp[coord_key2] = DEFAULT_SCHEMA[coord_key2]
 
     # start and end times mirror the input column, so a timezone survives summarization
-    time_dtype = data[cols[t_key]].dtype if use_datetime else SCHEMA_DTYPES[start_t_key]
+    time_dtype = data[traj_cols_temp[t_key]].dtype if use_datetime else SCHEMA_DTYPES[start_t_key]
 
     # the per-ping cluster label, kept so stops can be reconciled with labeled pings
     schema = {'cluster': SCHEMA_DTYPES['label']}
 
     if not is_grid_based:
-        schema[cols[coord_key1]] = SCHEMA_DTYPES[coord_key1]
-        schema[cols[coord_key2]] = SCHEMA_DTYPES[coord_key2]
+        schema[traj_cols_temp[coord_key1]] = SCHEMA_DTYPES[coord_key1]
+        schema[traj_cols_temp[coord_key2]] = SCHEMA_DTYPES[coord_key2]
 
-    schema[cols[start_t_key]] = time_dtype
+    schema[traj_cols_temp[start_t_key]] = time_dtype
 
     if is_grid_based:
         schema['duration'] = SCHEMA_DTYPES['duration']
         if complete_output:
-            schema[cols[end_t_key]] = time_dtype
+            schema[traj_cols_temp[end_t_key]] = time_dtype
             schema['n_pings'] = SCHEMA_DTYPES['n_pings']
             schema['max_gap'] = SCHEMA_DTYPES['max_gap']
-        loc_col = cols['location_id']
+        loc_col = traj_cols_temp['location_id']
         schema[loc_col] = data[loc_col].dtype if loc_col in data.columns else SCHEMA_DTYPES['location_id']
         if 'geometry' in data.columns:
             schema['geometry'] = 'object'
     else:
         if complete_output:
-            if cols['ha'] in data.columns:
-                schema[cols['ha']] = SCHEMA_DTYPES['ha']
+            if traj_cols_temp['ha'] in data.columns:
+                schema[traj_cols_temp['ha']] = SCHEMA_DTYPES['ha']
             schema['diameter'] = SCHEMA_DTYPES['diameter']
             schema['n_pings'] = SCHEMA_DTYPES['n_pings']
-            schema[cols[end_t_key]] = time_dtype
+            schema[traj_cols_temp[end_t_key]] = time_dtype
         schema['duration'] = SCHEMA_DTYPES['duration']
         if complete_output:
             schema['max_gap'] = SCHEMA_DTYPES['max_gap']

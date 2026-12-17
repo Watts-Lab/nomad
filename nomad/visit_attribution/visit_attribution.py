@@ -9,134 +9,130 @@ from sklearn.cluster import DBSCAN
 from sklearn.neighbors import radius_neighbors_graph
 import nomad.io.base as loader
 from nomad.constants import DEFAULT_SCHEMA, EARTH_RADIUS_METERS
+from nomad.metrics.metrics import _centroid
 
 # TO DO: change to stops_to_poi
 def point_in_polygon(data, poi_table, method='centroid', data_crs=None, max_distance=0,
-                     cluster_label=None, location_id=None, recompute_location=True, traj_cols=None, **kwargs):
+                     cluster_label=None, location_id=None, recompute_location=True, traj_cols=None,
+                     weight_col=None, **kwargs):
     """
-    Assign each stop or cluster of pings in `data` to a polygon in `poi_table`, 
-    either by the cluster’s centroid location or by the most frequent polygon hit.
+    Assign stops or clusters of pings to polygons in `poi_table`.
 
     Parameters
     ----------
     data : pd.DataFrame or gpd.GeoDataFrame
-        A table of pings (with optional stop/duration columns) or stops, 
-        indexed by observation or cluster.
+        Pings or stops. An end time or duration identifies a stop table.
     poi_table : gpd.GeoDataFrame
         Polygons to match against, with CRS set and optional ID column.
     method : {'centroid', 'majority'}, default 'centroid'
-        ‘centroid’ uses each cluster’s mean point; ‘majority’ picks the polygon 
-        most often visited within each cluster (only for ping data).
+        'centroid' matches the cluster centroid to a polygon. 'majority'
+        matches each row separately and selects the polygon with the most
+        votes. Unmatched rows do not vote. For stops, ties go to the first
+        of the tied polygons visited in input order.
     data_crs : str or pyproj.CRS, optional
-        CRS for `data` when it is a plain DataFrame; ignored if `data` is a GeoDataFrame.
+        Coordinate reference system of the input coordinates.
     max_distance : float, default 0
-        Search radius for nearest‐neighbor fall-back; zero triggers strict 
-        point-in-polygon matching.
+        Use the nearest polygon within this distance. At zero, the
+        coordinates must fall inside a polygon.
     cluster_label : str, optional
-        Column name holding cluster IDs in ping data; inferred from `data` if absent.
+        Column identifying clusters within each user. For stops, pass
+        'location_cluster' to assign one polygon to each cluster of stops.
+        Without this argument, 'centroid' matches each stop's coordinates
+        independently and 'majority' raises ValueError. For pings, the
+        default is 'cluster_label' or 'cluster', in that order.
     location_id : str, optional
         Column in `poi_table` containing the output ID; uses the GeoDataFrame index if None.
     recompute_location : bool, default True
-        For labeled ping data, ignored for stop data. If False and a location column
-        (as determined by `location_id`) already exists in `data`, it will
-        be reused instead of overwritten.
-    traj_cols : list of str, optional
-        Names of the coordinate columns in `data` when it is a DataFrame.
+        For 'majority' on pings, set to False to reuse existing polygon IDs
+        in the column named by `location_id` (default 'location_id').
+    traj_cols : dict, optional
+        Trajectory-column mappings.
+    weight_col : str, optional
+        Column in `data` giving each stop's weight within a cluster, e.g.
+        'duration' or 'n_pings'. Weights apply to the coordinate mean for
+        'centroid' and are summed per polygon for 'majority'. By default,
+        each stop has equal weight. Only used for grouped stops.
     **kwargs
         Passed through to `poi_map` or the trajectory-column parser.
 
     Returns
     -------
     pd.Series
-        Indexed like `data`, giving the matched polygon ID for each stop or ping.
-        Points or clusters that fall outside every polygon or beyond `max_distance`
-        are set to NaN.
+        Polygon IDs indexed like `data`. All rows in a cluster receive the
+        same ID, including unmatched rows in a vote. Unassigned clusters
+        and clusters without a match receive a missing value.
     """
-    # check if it is stop table
-    coord_key1, coord_key2, use_lon_lat = loader._fallback_spatial_cols(data.columns, traj_cols, kwargs)   
-    traj_cols_outer = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
-    
-    end_col_present = loader._has_end_cols(data.columns, traj_cols_outer)
-    duration_col_present = loader._has_duration_cols(data.columns, traj_cols_outer)
-    is_stop_table = (end_col_present or duration_col_present)
+    traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
+    is_stop_table = (
+        loader._has_end_cols(data.columns, traj_cols_temp)
+        or loader._has_duration_cols(data.columns, traj_cols_temp)
+    )
+    if method not in ('centroid', 'majority'):
+        raise ValueError(f"Unknown visit attribution method '{method}'.")
+    if is_stop_table:
+        if cluster_label is None:
+            if method == 'majority':
+                raise ValueError("Method 'majority' on a stop table requires cluster_label, e.g. 'location_cluster'.")
+            return poi_map(data, poi_table, max_distance, data_crs, location_id, traj_cols, **kwargs)
+    elif not cluster_label:
+        if 'cluster_label' in data.columns:
+            cluster_label = 'cluster_label'
+        elif 'cluster' in data.columns:
+            cluster_label = 'cluster'
+        else:
+            raise ValueError("Argument cluster_label is required for visit attribution of labeled pings.")
+
+    group_cols = [cluster_label]
+    if traj_cols_temp['user_id'] in data.columns:
+        group_cols.append(traj_cols_temp['user_id'])
+
+    if method == 'centroid':
+        _, _, use_lon_lat = loader._fallback_spatial_cols(data.columns, traj_cols, kwargs)
+        coord_keys = ('latitude', 'longitude') if use_lon_lat else ('x', 'y')
+        coord_cols = [traj_cols_temp[key] for key in coord_keys]
 
     if is_stop_table:
-        # is stop table
-        if method=='majority':
-            raise TypeError("Method `majority' requires ping data with cluster labels,\
-                            but a stop table was provided")
-        elif method=='centroid':
-            stop_table = data.copy()
-            location = poi_map(
-                data=stop_table,
-                poi_table=poi_table,
-                max_distance=max_distance,
-                data_crs=data_crs,
-                location_id=location_id,
-                traj_cols=traj_cols,
-                **kwargs)
-
-            return location
-            
-        else:
-            raise ValueError(f"Method {method} not among implemented methods: `centroid' and `majority'")
-
-    else:
-        # is labeled pings
-        if not cluster_label: #try defaults and raise
-            if 'cluster_label' in data.columns:
-                cluster_label = 'cluster_label'
-            elif 'cluster' in data.columns:
-                cluster_label = 'cluster'
-            else:
-                raise ValueError(f"Argument `cluster_label` is required for visit attribution of labeled pings.")
-
-        loc_col = location_id if location_id is not None else "location_id"
-        clustered_pings = data.loc[data[cluster_label] != -1].copy()
-        if method=='majority': 
-            if recompute_location or (loc_col not in data.columns):
-                location = poi_map(
-                    data=clustered_pings,
-                    poi_table=poi_table,
-                    max_distance=max_distance,
-                    data_crs=data_crs,
-                    location_id=location_id,
-                    traj_cols=traj_cols,
-                    **kwargs
+        group = data.groupby(group_cols, sort=False, observed=True).ngroup().mask(
+            data[cluster_label].isin([-1, '-1'])
+        )
+        if method == 'centroid':
+            coords = data[coord_cols].to_numpy()
+            weights = data[weight_col].to_numpy() if weight_col is not None else None
+            centers = {
+                label: _centroid(
+                    coords[rows], metric='haversine' if use_lon_lat else 'euclidean',
+                    weight=weights[rows] if weights is not None else None,
                 )
-                loc_col = location.name
-                clustered_pings = clustered_pings.join(location)
-            
-            major = clustered_pings.groupby(cluster_label)[loc_col].agg(
-                lambda x: x.mode().iloc[0] if not x.mode().empty else None) 
-            
-            return data[[cluster_label]].join(major, on=cluster_label)[loc_col]
-            
-        elif method=='centroid': # should be medoid?
-            
-            if use_lon_lat:
-                warnings.warn("Spherical ('longitude', 'latitude') coordinates were passed. Centroids will not agree with geodetic distances")              
-                centr_data = clustered_pings.groupby(cluster_label).agg({traj_cols_outer['longitude']:'mean', traj_cols_outer['latitude']:'mean'})
-            else:
-                centr_data = clustered_pings.groupby(cluster_label).agg({traj_cols_outer['x']:'mean', traj_cols_outer['y']:'mean'})
-
-            location = poi_map(
-                data=centr_data,
-                poi_table=poi_table,
-                max_distance=max_distance,
-                data_crs=data_crs,
-                location_id=location_id,
-                traj_cols=traj_cols,
-                **kwargs)
-            loc_col = location.name
-            
-            return data[[cluster_label]].join(location, on=cluster_label)[loc_col]
-
+                for label, rows in data.groupby(group, sort=False).indices.items()
+            }
+            centers = pd.DataFrame.from_dict(centers, orient='index', columns=coord_cols)
+            locations = poi_map(centers, poi_table, max_distance, data_crs, location_id, traj_cols, **kwargs)
         else:
-            raise ValueError(f"Method {method} not among implemented methods: `centroid' and `majority'")
+            location = poi_map(data, poi_table, max_distance, data_crs, location_id, traj_cols, **kwargs)
+            weights = data[weight_col] if weight_col is not None else 1
+            votes = pd.DataFrame({'group': group, 'location': location, 'weight': weights})
+            # Keep polygons in input order so idxmax resolves ties by first match.
+            totals = votes.groupby(['group', 'location'], sort=False, observed=True, as_index=False)['weight'].sum()
+            winners = totals.groupby('group', sort=False)['weight'].idxmax()
+            locations = totals.loc[winners].set_index('group')['location'].rename(location.name)
+        return group.map(locations).rename(locations.name)
 
-    return None
-    
+    clustered_pings = data.loc[data[cluster_label] != -1]
+    if method == 'majority':
+        if not recompute_location and (location_id or 'location_id') in data.columns:
+            location = clustered_pings[location_id or 'location_id']
+        else:
+            location = poi_map(clustered_pings, poi_table, max_distance, data_crs, location_id, traj_cols, **kwargs)
+        locations = location.groupby([clustered_pings[col] for col in group_cols]).agg(
+            lambda x: x.mode().iloc[0] if not x.mode().empty else None)
+    else:
+        if use_lon_lat:
+            warnings.warn("Averaging longitude and latitude ignores the curvature of the Earth.")
+        centers = clustered_pings.groupby(group_cols)[coord_cols].mean()
+        locations = poi_map(centers, poi_table, max_distance, data_crs, location_id, traj_cols, **kwargs)
+    return data[group_cols].join(locations, on=group_cols)[locations.name]
+
+
 # change to point_in_polygon, move to filters.py
 def poi_map(data, poi_table, max_distance=0, data_crs=None, location_id=None, traj_cols=None, **kwargs):
     """
@@ -167,8 +163,11 @@ def poi_map(data, poi_table, max_distance=0, data_crs=None, location_id=None, tr
         `location_id` or `poi_table.index`). Points not contained or beyond `max_distance`
         yield NaN. When multiple polygons overlap a point, only the first match is kept.
     """
+    if data.index.has_duplicates:
+        raise ValueError("Duplicate indices in data. Reset the index before matching polygons.")
+
     # column name handling
-    traj_cols = loader._parse_traj_cols(data.columns, traj_cols, kwargs, defaults={})
+    traj_cols = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
         
     if poi_table.crs is None:
         raise ValueError(f"poi_table must have crs attribute for spatial join.")
@@ -477,12 +476,12 @@ def _detect_locations(
     column_overrides = loader._parse_traj_cols(
         data.columns, traj_cols, kwargs, warn=False, defaults={}
     )
-    parsed_cols = loader._update_schema(DEFAULT_SCHEMA, column_overrides)
+    traj_cols_temp = loader._update_schema(DEFAULT_SCHEMA, column_overrides)
     location_key = (
         'location_cluster' if method == 'infomap' or 'location_cluster' in column_overrides
         else 'location_id'
     )
-    location_col = parsed_cols[location_key]
+    location_col = traj_cols_temp[location_key]
     if data.empty:
         location_clusters = pd.Series(index=data.index, dtype='Int64', name=location_col)
         if not return_locations:
@@ -500,12 +499,12 @@ def _detect_locations(
         return location_clusters, locations
 
     coords = data[
-        [parsed_cols[coord_key1], parsed_cols[coord_key2]]
+        [traj_cols_temp[coord_key1], traj_cols_temp[coord_key2]]
     ].to_numpy(dtype='float64')
 
     if method == 'custom':
         options = dict(algorithm_kwargs or {})
-        options['traj_cols'] = parsed_cols
+        options['traj_cols'] = traj_cols_temp
         labels = np.asarray(algorithm(data=data, **options))
         if labels.ndim != 1 or len(labels) != len(data):
             raise ValueError(
@@ -612,10 +611,10 @@ def detect_locations(
     if not isinstance(data, pd.DataFrame):
         raise TypeError("data must be a pandas DataFrame")
 
-    parsed_cols = loader._parse_traj_cols(
+    traj_cols_temp = loader._parse_traj_cols(
         data.columns, traj_cols, kwargs, warn=False
     )
-    user_col = parsed_cols['user_id']
+    user_col = traj_cols_temp['user_id']
     if (
         user_col in data.columns
         and data[user_col].nunique(dropna=False) > 1

@@ -163,8 +163,20 @@ This algorithm has the following parameters:
 
 Distances use projected coordinate units or meters for longitude and latitude.
 
-This implementation computes longitude medians without antimeridian wrapping
-and builds a separate network for each user.
+Infostop produces a label for clusters of stops aggregated in its second stage,
+these are canonically stored in the column ``location_cluster``. Use this column
+when applying visit attribution to increase the accuracy of the detected locations
+by considering other nearby clustered stops.
+
+.. code-block:: python
+
+   from nomad.visit_attribution.visit_attribution import point_in_polygon
+
+   stops = infostop(traj, r1=20, r2=30, traj_cols=tc)
+   stops['location_id'] = point_in_polygon(
+       stops, buildings, method='majority', cluster_label='location_cluster',
+       location_id='building_id', data_crs='EPSG:3857', traj_cols=tc,
+   )
 
 **Source:** Aslak, U., & Alessandretti, L. (2020). Infostop: Scalable stop-location detection in multi-user mobility data. *arXiv:2003.14370*.
 
