@@ -148,12 +148,11 @@ def detect_stops(
     passthrough_cols=None,
     keep_col_names=True,
     traj_cols=None,
+    max_distance_threshold=None,
     **kwargs
 ):
     """
-    Sequential stop detection using sliding window approach.
-    
-    Analogous to lachesis function but uses sliding window method.
+    Detect stops using a sliding window and return one row per stop.
 
     Parameters
     ----------
@@ -162,11 +161,13 @@ def detect_stops(
     delta_roam : float, default 100
         Maximum distance threshold in meters (for haversine) or map units (for euclidean).
     dt_max : float, default 15.0
-        Maximum allowed gap in minutes between consecutive points in a stop.
+        Maximum gap in minutes between consecutive pings in the trajectory,
+        including skipped pings.
     dur_min : float, default 5.0
         Minimum duration in minutes for a valid stop.
     method : str, default 'sliding'
-        Method to use ('sliding' currently supported).
+        Use the first ping as the anchor point for 'sliding' or the running
+        mean of the coordinates of accepted pings for 'centroid'.
     complete_output : bool, default False
         If True, include additional summary statistics in output.
     passthrough_cols : list, optional
@@ -175,6 +176,11 @@ def detect_stops(
         Whether to keep original column names in output.
     traj_cols : dict, optional
         Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+    max_distance_threshold : float, optional
+        Skip pings farther than ``delta_roam`` from the anchor point but
+        within this distance, without updating the anchor point. Both
+        distances use the same units. If None, the first ping beyond
+        ``delta_roam`` ends the window.
     **kwargs
         Passed along to column detection helper.
 
@@ -204,6 +210,7 @@ def detect_stops(
         dt_max=dt_max,
         dur_min=dur_min,
         method=method,
+        max_distance_threshold=max_distance_threshold,
         traj_cols=traj_cols,
         **kwargs
     )
@@ -230,46 +237,58 @@ def detect_stops_per_user(
     traj_cols=None,
     n_jobs=1,
     print_progress=False,
+    max_distance_threshold=None,
     **kwargs
 ):
     """
-    Run detect_stops on each user separately, then concatenate results.
-    
+    Run :func:`detect_stops` separately for each user and concatenate results.
+
     Parameters
     ----------
-    data : pd.DataFrame or GeoDataFrame
-        Input trajectory with spatial and temporal columns.
+    data : pd.DataFrame or gpd.GeoDataFrame
+        Input trajectory containing a user identifier and the columns required
+        by the stop-detection algorithm.
     delta_roam : float, default 100
-        Maximum distance threshold in meters (for haversine) or map units (for euclidean).
+        Maximum distance from a ping to the current stop anchor, in projected units or meters
+        for longitude/latitude.
     dt_max : float, default 15.0
-        Maximum allowed gap in minutes between consecutive points in a stop.
+        Maximum gap in minutes between consecutive pings in the trajectory,
+        including skipped pings.
     dur_min : float, default 5.0
-        Minimum duration in minutes for a valid stop.
-    method : str, default 'sliding'
-        Method to use ('sliding' currently supported).
+        Minimum duration in minutes for a stop.
+    method : {'sliding', 'centroid'}, default 'sliding'
+        Anchor point used by the stop-detection algorithm.
+        See :func:`detect_stops` for each option.
     complete_output : bool, default False
-        If True, include additional summary statistics in output.
-    passthrough_cols : list, optional
-        Columns to retain (and summarize/propagate) per stop.
+        Whether to include additional stop statistics in output.
+    passthrough_cols : list of str, optional
+        Columns to retain per stop. The user identifier is retained
+        automatically.
     keep_col_names : bool, default True
         Whether to keep original column names in output.
     traj_cols : dict, optional
         Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
     n_jobs : int, default 1
-        Number of parallel jobs to use. 1 means sequential processing.
+        Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False
-        Whether to show progress bar during processing.
+        Whether to show a progress bar.
+    max_distance_threshold : float, optional
+        Skip pings outside ``delta_roam`` but within this distance of the
+        anchor point. See :func:`detect_stops_labels` for details.
     **kwargs
-        Passed along to column detection helper.
+        Additional arguments passed to :func:`detect_stops`, including column mappings.
 
     Returns
     -------
     pd.DataFrame
-        Concatenated stop table with stops from all users.
-        
+        Concatenated stop table with stops from all users. The user identifier
+        is retained, and the row index is reset.
+
     Raises
     ------
-    ValueError if 'user_id' not in traj_cols or missing from data.
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     passthrough_cols = [] if passthrough_cols is None else passthrough_cols
     traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
@@ -288,6 +307,7 @@ def detect_stops_per_user(
             "dt_max": dt_max,
             "dur_min": dur_min,
             "method": method,
+            "max_distance_threshold": max_distance_threshold,
             "complete_output": complete_output,
             "passthrough_cols": pt_cols,
             "keep_col_names": keep_col_names,
@@ -311,12 +331,51 @@ def detect_stops_labels_per_user(
     traj_cols=None,
     n_jobs=1,
     print_progress=False,
+    max_distance_threshold=None,
     **kwargs
 ):
     """
-    Run detect_stops_labels on each user separately and concatenate labels.
+    Run :func:`detect_stops_labels` separately for each user and concatenate results.
 
-    Raises if 'user_id' not in traj_cols or missing from data.
+    Parameters
+    ----------
+    data : pd.DataFrame or gpd.GeoDataFrame
+        Input trajectory containing a user identifier and the columns required
+        by the stop-detection algorithm.
+    delta_roam : float, default 100
+        Maximum distance from a ping to the current stop anchor, in projected units or meters
+        for longitude/latitude.
+    dt_max : float, default 15.0
+        Maximum gap in minutes between consecutive pings in the trajectory,
+        including skipped pings.
+    dur_min : float, default 5.0
+        Minimum duration in minutes for a stop.
+    method : {'sliding', 'centroid'}, default 'sliding'
+        Anchor point used by the stop-detection algorithm.
+        See :func:`detect_stops_labels` for each option.
+    traj_cols : dict, optional
+        Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
+        Use 'user_id' to map a differently named user column.
+    n_jobs : int, default 1
+        Number of parallel jobs. 1 executes sequentially.
+    print_progress : bool, default False
+        Whether to show a progress bar.
+    max_distance_threshold : float, optional
+        Skip pings outside ``delta_roam`` but within this distance of the
+        anchor point. See :func:`detect_stops_labels` for details.
+    **kwargs
+        Additional arguments passed to :func:`detect_stops_labels`, including column mappings.
+
+    Returns
+    -------
+    pd.Series
+        Cluster labels aligned with data.index. Labels are local to each user;
+        noise pings have label -1.
+
+    Raises
+    ------
+    ValueError
+        If the user identifier column is missing after applying column mappings.
     """
     traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs)
     if 'user_id' not in traj_cols_temp or traj_cols_temp['user_id'] not in data.columns:
@@ -332,6 +391,7 @@ def detect_stops_labels_per_user(
             "dt_max": dt_max,
             "dur_min": dur_min,
             "method": method,
+            "max_distance_threshold": max_distance_threshold,
             "traj_cols": traj_cols,
             **kwargs,
         },

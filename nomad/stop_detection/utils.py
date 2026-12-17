@@ -375,7 +375,8 @@ def summarize_stops(
     labels : pd.Series
         Cluster label for each trajectory row, with ``-1`` denoting noise.
     complete_output : bool
-        Whether to include extended stop statistics.
+        Whether to include extended stop statistics. ``max_gap`` measures the
+        longest gap between consecutive pings assigned to the stop.
     dur_min : number, optional
         Minimum summarized stop duration to retain.
     passthrough_cols : list, optional
