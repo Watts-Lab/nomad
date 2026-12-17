@@ -116,10 +116,10 @@ def shared_algo_registry():
             "stop_fn": detect_stops,
             "extra_kwargs": {"method": "centroid"},
         },
-        "sequential-median": {
+        "sequential-medoid": {
             "label_fn": detect_stops_labels,
             "stop_fn": detect_stops,
-            "extra_kwargs": {"method": "median"},
+            "extra_kwargs": {"method": "medoid"},
         },
     }
 
@@ -140,10 +140,10 @@ def coordinate_label_case_registry(stop_test_params):
             "single_kwargs": {"dt_max": dt_max, "delta_roam": dist_thresh, "dur_min": 5, "method": "centroid"},
             "two_stop_kwargs": {"dt_max": 5, "delta_roam": dist_thresh, "dur_min": 5, "method": "centroid"},
         },
-        "sequential-median": {
+        "sequential-medoid": {
             "fn": detect_stops_labels,
-            "single_kwargs": {"dt_max": dt_max, "delta_roam": dist_thresh, "dur_min": 5, "method": "median"},
-            "two_stop_kwargs": {"dt_max": 5, "delta_roam": dist_thresh, "dur_min": 5, "method": "median"},
+            "single_kwargs": {"dt_max": dt_max, "delta_roam": dist_thresh, "dur_min": 5, "method": "medoid"},
+            "two_stop_kwargs": {"dt_max": 5, "delta_roam": dist_thresh, "dur_min": 5, "method": "medoid"},
         },
         "lachesis": {
             "fn": lachesis_labels,
@@ -641,7 +641,7 @@ def test_stop_output_is_valid_stop_df(base_df, stop_df_schema_case_registry, sto
     [
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
-        pytest.param("sequential-median", id="sequential-median"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
         pytest.param("lachesis", id="lachesis"),
         pytest.param("dbstop", id="dbstop"),
         pytest.param("tadbscan", id="tadbscan"),
@@ -670,7 +670,7 @@ def test_coordinate_label_algorithms_single_stop_fixture(
     [
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
-        pytest.param("sequential-median", id="sequential-median"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
         pytest.param("lachesis", id="lachesis"),
         pytest.param("dbstop", id="dbstop"),
         pytest.param("tadbscan", id="tadbscan"),
@@ -719,7 +719,7 @@ def test_hdbscan_respects_explicit_xy_column_names(two_stop_traj):
         pytest.param("lachesis", id="lachesis"),
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
-        pytest.param("sequential-median", id="sequential-median"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
     ],
 )
 def test_labels_single_stop_shared(simple_traj, stop_test_params, shared_algo_registry, algo_name):
@@ -742,7 +742,7 @@ def test_labels_single_stop_shared(simple_traj, stop_test_params, shared_algo_re
         pytest.param("lachesis", id="lachesis"),
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
-        pytest.param("sequential-median", id="sequential-median"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
     ],
 )
 def test_labels_too_sparse_shared(simple_traj, stop_test_params, shared_algo_registry, algo_name):
@@ -764,7 +764,7 @@ def test_labels_too_sparse_shared(simple_traj, stop_test_params, shared_algo_reg
         pytest.param("lachesis", id="lachesis"),
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
-        pytest.param("sequential-median", id="sequential-median"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
     ],
 )
 def test_labels_insufficient_duration_shared(simple_traj, stop_test_params, shared_algo_registry, algo_name):
@@ -786,7 +786,7 @@ def test_labels_insufficient_duration_shared(simple_traj, stop_test_params, shar
         pytest.param("lachesis", id="lachesis"),
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
-        pytest.param("sequential-median", id="sequential-median"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
     ],
 )
 def test_number_labels_matches_stop_count_shared(single_user_df, shared_algo_registry, algo_name):
@@ -870,7 +870,7 @@ def test_lachesis_measures_lon_lat_distances_in_meters():
     assert lachesis_labels(data, dt_max=60, delta_roam=50).tolist() == [0] * 10
 
 
-@pytest.mark.parametrize("method", ["sliding", "centroid", "median"])
+@pytest.mark.parametrize("method", ["sliding", "centroid", "medoid"])
 def test_detect_stops_measures_lon_lat_distances_in_meters(method):
     # Alternating pings 39 m apart form a stop; 1 km apart they do not.
     near, far = [pd.DataFrame({
@@ -941,6 +941,181 @@ def test_sequential_ground_truth(agent_traj_ground_truth):
     num_clusters = sum(sequential_out.unique() > -1)
     assert 2 <= num_clusters <= 5, f"Expected 2-5 stops, got {num_clusters}"
 
+def test_sequential_noise_tolerance_disabled():
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 1200],
+        "x": [0.0, 0.0, 120.0, 0.0, 0.0],
+        "y": [0.0] * 5,
+    })
+
+    labels = detect_stops_labels(
+        data, delta_roam=100, dt_max=15, dur_min=5,
+        max_distance_threshold=None,
+    )
+
+    assert labels.tolist() == [0, 0, -1, 1, 1]
+
+def test_sequential_noise_tolerance_multiple_pings():
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 1200],
+        "x": [0.0, 0.0, 120.0, 130.0, 0.0],
+        "y": [0.0] * 5,
+    })
+
+    labels = detect_stops_labels(
+        data, delta_roam=100, dt_max=15, dur_min=5,
+        max_distance_threshold=150,
+    )
+
+    assert labels.tolist() == [0, 0, -1, -1, 0]
+
+def test_sequential_noise_tolerance_prevents_drift():
+    # Each step is within 150, but 240 is outside the anchor's tolerance.
+    # The two outliers are also too far apart to form their own stop.
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 1200, 1500],
+        "x": [0.0, 0.0, 120.0, 240.0, 0.0, 0.0],
+        "y": [0.0] * 6,
+    })
+
+    labels = detect_stops_labels(
+        data, delta_roam=100, dt_max=15, dur_min=5,
+        max_distance_threshold=150,
+    )
+
+    assert labels.tolist() == [0, 0, -1, -1, 1, 1]
+
+
+@pytest.mark.parametrize("method", ["sliding", "centroid"])
+def test_sequential_noise_tolerance_uses_anchor(method):
+    # 200 is near the last member (80), but beyond both anchors (0 and 40).
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 1200],
+        "x": [0.0, 80.0, 200.0, 0.0, 0.0],
+        "y": [0.0] * 5,
+    })
+    labels = detect_stops_labels(
+        data, method=method, delta_roam=100, max_distance_threshold=150,
+    )
+    assert labels.tolist() == [0, 0, -1, 1, 1]
+
+
+@pytest.mark.parametrize("departure", [[], [400.0]])
+def test_sequential_noise_tolerance_preserves_nearby_stop(departure):
+    x = [0.0, 0.0, 120.0, 120.0] + departure
+    data = pd.DataFrame({
+        "timestamp": np.arange(len(x)) * 300,
+        "x": x,
+        "y": 0.0,
+    })
+    labels = detect_stops_labels(data, delta_roam=100, max_distance_threshold=150)
+    assert labels.tolist() == [0, 0, 1, 1] + [-1] * len(departure)
+
+
+def test_sequential_noise_tolerance_uses_running_centroid():
+    # 180 is within 150 of the centroid (40), but not the first point.
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900],
+        "x": [0.0, 80.0, 180.0, 0.0],
+        "y": [0.0] * 4,
+    })
+    labels = detect_stops_labels(
+        data, method="centroid", delta_roam=100, max_distance_threshold=150,
+    )
+    assert labels.tolist() == [0, 0, -1, 0]
+
+
+def test_sequential_noise_tolerance_reconsiders_outliers_after_gap():
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 2100],
+        "x": [0.0, 0.0, 120.0, 140.0, 0.0],
+        "y": [0.0] * 5,
+    })
+    labels = detect_stops_labels(data, dt_max=15, max_distance_threshold=150)
+    assert labels.tolist() == [0, 0, 1, 1, -1]
+
+
+def test_sequential_noise_tolerance_centroid_count_after_skip():
+    # After skipping 120, the mean of 0 and 90 is 45, so 140 is in range.
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900],
+        "x": [0.0, 120.0, 90.0, 140.0],
+        "y": 0.0,
+    })
+    labels = detect_stops_labels(data, method="centroid", max_distance_threshold=150)
+    assert labels.tolist() == [0, -1, 0, 0]
+
+
+def test_sequential_noise_tolerance_retries_short_candidate():
+    data = pd.DataFrame({
+        "timestamp": [0, 60, 240, 360],
+        "x": [0.0, 80.0, 160.0, 160.0],
+        "y": 0.0,
+    })
+    labels = detect_stops_labels(data, max_distance_threshold=150)
+    assert labels.tolist() == [-1, 0, 0, 0]
+
+
+def test_sequential_noise_tolerance_retries_skipped_ping():
+    # The first candidate is too short. Its skipped ping starts a valid stop.
+    data = pd.DataFrame({
+        "timestamp": [0, 60, 120, 240, 360],
+        "x": [0.0, 120.0, 0.0, 200.0, 120.0],
+        "y": 0.0,
+    })
+    labels = detect_stops_labels(data, max_distance_threshold=150)
+    assert labels.tolist() == [-1, 0, -1, 0, 0]
+
+
+def test_sequential_noise_tolerance_duration():
+    data = pd.DataFrame({
+        "timestamp": [0, 60, 300, 540],
+        "x": [0.0, 0.0, 120.0, 130.0],
+        "y": [0.0] * 4,
+    })
+
+    labels = detect_stops_labels(
+        data, delta_roam=100, dt_max=15, dur_min=5,
+        max_distance_threshold=150,
+    )
+
+    assert labels.tolist() == [-1, -1, -1, -1]
+
+def test_sequential_noise_tolerance_centroid():
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900],
+        "x": [0.0, 0.0, 120.0, -90.0],
+        "y": [0.0] * 4,
+    })
+
+    labels = detect_stops_labels(
+        data, delta_roam=100, dt_max=15, dur_min=5,
+        method="centroid",
+        max_distance_threshold=150,
+    )
+
+    assert labels.tolist() == [0, 0, -1, 0]
+
+def test_sequential_noise_tolerance_stop_summary():
+    data = pd.DataFrame({
+        "timestamp": [0, 300, 600, 900, 1200],
+        "x": [0.0, 0.0, 120.0, 130.0, 0.0],
+        "y": [0.0] * 5,
+    })
+
+    stops = detect_stops(
+        data,
+        delta_roam=100,
+        dt_max=15,
+        dur_min=5,
+        max_distance_threshold=150,
+        complete_output=True,
+    )
+
+    assert len(stops) == 1
+    assert stops["n_pings"].iloc[0] == 3
+    assert stops["duration"].iloc[0] == 20
+    assert stops["x"].iloc[0] == 0.0
 
 @pytest.mark.parametrize(
     "algo_name",

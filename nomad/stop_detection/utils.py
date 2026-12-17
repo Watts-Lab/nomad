@@ -152,6 +152,17 @@ def _pairwise_haversine(coords):
     return distances
 
     
+def _update_medoid(c_j, coords_prev, sum_distances, metric='euclidean'):
+    """Add one ping and return the medoid and updated distance sums in ping order."""
+    if metric == 'haversine':
+        distances = _haversine_distance(c_j, coords_prev.T, radians=False)
+    else:
+        distances = np.linalg.norm(coords_prev - c_j, axis=1)
+    sum_distances = np.append(sum_distances + distances, distances.sum())
+    i = np.argmin(sum_distances)
+    return (c_j if i == len(coords_prev) else coords_prev[i]), sum_distances
+
+
 def _update_diameter(c_j, coords_prev, D_prev, metric='euclidean', witness=False, witness_index=None):
     """
     Update the diameter of a set of coordinates when a new point is added.
@@ -272,7 +283,7 @@ def applyParallel(
 
 def summarize_stop(
     grouped_data,
-    method='medoid',
+    coord_agg='centroid',
     complete_output=False,
     keep_col_names=True,
     passthrough_cols=None,
@@ -280,6 +291,8 @@ def summarize_stop(
     traj_cols=None,
     **kwargs,
 ):
+    if "method" in kwargs:
+        raise TypeError("Use coord_agg to select the stop coordinates.")
     if passthrough_cols is None:
         passthrough_cols = []
     if passthrough_agg is None:
@@ -303,16 +316,16 @@ def summarize_stop(
     # Compute stop statistics
     # haversine helpers expect [lat, lon]; output keeps [lon, lat]
     distance_coords = coords[:, ::-1] if use_lon_lat else coords
-    if method == 'centroid':
+    if coord_agg == 'centroid':
         center = np.mean(coords, axis=0)
         if use_lon_lat:
             center[0] = circmean(coords[:, 0], low=-180, high=180)
-    elif method == 'medoid':
+    elif coord_agg == 'medoid':
         center = _medoid(distance_coords, metric=metric)
         if use_lon_lat:
             center = center[::-1]
     else:
-        raise ValueError(f"Unknown method: {method}")
+        raise ValueError(f"Unknown coord_agg: {coord_agg}")
     end_time = grouped_data[traj_cols[t_key]].iloc[-1]
 
     stop_attr = {} # the pandas series for the output
@@ -394,7 +407,7 @@ def summarize_stops(
     keep_col_names=True,
     traj_cols=None,
     *,
-    method='medoid',
+    coord_agg='centroid',
     **kwargs,
 ):
     """
@@ -407,7 +420,8 @@ def summarize_stops(
     labels : pd.Series
         Cluster label for each trajectory row, with ``-1`` denoting noise.
     complete_output : bool
-        Whether to include extended stop statistics.
+        Whether to include extended stop statistics. ``max_gap`` measures the
+        longest gap between consecutive pings assigned to the stop.
     dur_min : number, optional
         Minimum summarized stop duration to retain.
     passthrough_cols : list, optional
@@ -419,7 +433,7 @@ def summarize_stops(
         Whether to retain input coordinate and time column names.
     traj_cols : dict, optional
         Canonical-to-actual column mapping.
-    method : {'medoid', 'centroid'}, default 'medoid'
+    coord_agg : {'centroid', 'medoid'}, default 'centroid'
         The medoid is the observed ping with the smallest total distance to
         the other pings in the stop. The centroid is the coordinate-wise mean
         of all pings in the stop, using a circular mean for longitude.
@@ -431,8 +445,10 @@ def summarize_stops(
     pd.DataFrame
         One row per non-noise cluster.
     """
-    if method not in ('medoid', 'centroid'):
-        raise ValueError(f"Unknown method: {method}")
+    if "method" in kwargs:
+        raise TypeError("Use coord_agg to select the stop coordinates.")
+    if coord_agg not in ('medoid', 'centroid'):
+        raise ValueError(f"Unknown coord_agg: {coord_agg}")
     if passthrough_cols is None:
         passthrough_cols = []
 
@@ -459,7 +475,7 @@ def summarize_stops(
     stops = merged.groupby('cluster', as_index=False, sort=False).apply(
         lambda group: summarize_stop(
             group,
-            method=method,
+            coord_agg=coord_agg,
             complete_output=complete_output,
             traj_cols=traj_cols,
             keep_col_names=keep_col_names,

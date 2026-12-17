@@ -22,7 +22,7 @@ def infostop_labels(
     seed=123,
     num_trials=50,
     merge_stop_method='break',
-    method='median',
+    method='medoid',
     **kwargs
 ):
     """
@@ -54,10 +54,10 @@ def infostop_labels(
         Whether noise pings between two events at the same location split them
         into separate visits (``'break'``) or are ignored so the events form
         one visit (``'ignore'``). Ignored noise pings keep the label -1.
-    method : {'first', 'centroid', 'median'}, default 'median'
+    method : {'first', 'centroid', 'medoid'}, default 'medoid'
         Anchor point that defines the circular containment area in the first
         stage of stop detection. Use the first ping, the running coordinate-wise
-        mean, or the running coordinate-wise median, respectively.
+        mean, or the running medoid, respectively.
     **kwargs
         Passed along to the column-detection helper.
 
@@ -81,8 +81,8 @@ def infostop_labels(
     if not isinstance(data, (pd.DataFrame, gpd.GeoDataFrame)):
         raise TypeError("Input 'data' must be a pandas DataFrame or GeoDataFrame.")
 
-    if method not in ('first', 'centroid', 'median'):
-        raise ValueError("method must be 'first', 'centroid', or 'median'")
+    if method not in ('first', 'centroid', 'medoid'):
+        raise ValueError("method must be 'first', 'centroid', or 'medoid'")
     if merge_stop_method not in ('break', 'ignore'):
         raise ValueError("merge_stop_method must be 'break' or 'ignore'")
     t_key, _, _, use_datetime, _ = utils._fallback_st_cols(data.columns, traj_cols, kwargs)
@@ -99,7 +99,7 @@ def infostop_labels(
     visits = pd.Series(-1, index=data.index, name='cluster')
     locations = pd.Series(pd.NA, index=data.index, dtype='Int64')
     if (events >= 0).any():
-        stops = utils.summarize_stops(data, events, method='centroid', traj_cols=traj_cols, **kwargs)
+        stops = utils.summarize_stops(data, events, coord_agg='centroid', traj_cols=traj_cols, **kwargs)
         stop_locations = _detect_locations(
             stops, epsilon=r2, method='infomap',
             algorithm_kwargs={'seed': seed, 'num_trials': num_trials},
@@ -158,7 +158,8 @@ def infostop(
     seed=123,
     num_trials=50,
     merge_stop_method='break',
-    method='median',
+    method='medoid',
+    coord_agg='centroid',
     **kwargs
 ):
     """
@@ -170,8 +171,10 @@ def infostop(
         Input trajectory with spatial and temporal columns.
     r1, r2, dur_min, dt_max, seed, num_trials, merge_stop_method
         See :func:`infostop_labels`.
-    method : {'first', 'centroid', 'median'}, default 'median'
+    method : {'first', 'centroid', 'medoid'}, default 'medoid'
         Anchor used to detect stops. See :func:`infostop_labels`.
+    coord_agg : {'centroid', 'medoid'}, default 'centroid'
+        Coordinates reported for each visit in the stop table.
     complete_output : bool, default False
         If True, include additional summary statistics in output.
     passthrough_cols : list, optional
@@ -187,8 +190,7 @@ def infostop(
     -------
     pd.DataFrame
         One row per visit, including its ``location_cluster``. The reported
-        coordinates are those of the visit's medoid, the observed ping with
-        the smallest total distance to the other pings in the visit.
+        coordinates are determined by coord_agg.
 
     Raises
     ------
@@ -218,7 +220,7 @@ def infostop(
     return utils.summarize_stops(
         data,
         labels['cluster'],
-        method='medoid',
+        coord_agg=coord_agg,
         complete_output=complete_output,
         passthrough_cols=passthrough_cols,
         keep_col_names=keep_col_names,
@@ -240,7 +242,8 @@ def infostop_per_user(
     merge_stop_method='break',
     n_jobs=1,
     print_progress=False,
-    method='median',
+    method='medoid',
+    coord_agg='centroid',
     **kwargs
 ):
     """
@@ -261,6 +264,8 @@ def infostop_per_user(
         Minimum duration in minutes for a stop.
     dt_max : float, default 60
         Maximum allowed gap in minutes between consecutive pings in a stop.
+    coord_agg : {'centroid', 'medoid'}, default 'centroid'
+        Coordinates reported for each visit in the stop table.
     complete_output : bool, default False
         Whether to include additional stop statistics in output.
     passthrough_cols : list of str, optional
@@ -279,7 +284,7 @@ def infostop_per_user(
         Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False
         Whether to show a progress bar.
-    method : {'first', 'centroid', 'median'}, default 'median'
+    method : {'first', 'centroid', 'medoid'}, default 'medoid'
         Anchor point used by the stop-detection algorithm.
         See :func:`infostop` for each option.
     **kwargs
@@ -313,6 +318,7 @@ def infostop_per_user(
             "r2": r2,
             "dur_min": dur_min,
             "dt_max": dt_max,
+            "coord_agg": coord_agg,
             "complete_output": complete_output,
             "passthrough_cols": pt_cols,
             "keep_col_names": keep_col_names,
@@ -339,7 +345,7 @@ def infostop_labels_per_user(
     merge_stop_method='break',
     n_jobs=1,
     print_progress=False,
-    method='median',
+    method='medoid',
     **kwargs
 ):
     """
@@ -373,7 +379,7 @@ def infostop_labels_per_user(
         Number of parallel jobs. 1 executes sequentially.
     print_progress : bool, default False
         Whether to show a progress bar.
-    method : {'first', 'centroid', 'median'}, default 'median'
+    method : {'first', 'centroid', 'medoid'}, default 'medoid'
         Anchor point used by the stop-detection algorithm.
         See :func:`infostop_labels` for each option.
     **kwargs
