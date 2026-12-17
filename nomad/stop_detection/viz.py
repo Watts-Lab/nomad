@@ -738,8 +738,8 @@ def animate_stop_dashboard(
     inactive_ping_alpha = kwargs.pop("inactive_ping_alpha", 0.15)
 
     t_key, use_datetime = loader._fallback_time_cols_dt(data.columns, traj_cols, kwargs)
-    parsed_cols = loader._parse_traj_cols(data.columns, traj_cols, kwargs, warn=False)
-    time_col = parsed_cols[t_key]
+    traj_cols_temp = loader._parse_traj_cols(data.columns, traj_cols, kwargs, warn=False)
+    time_col = traj_cols_temp[t_key]
 
     if ax_map is None and ax_barcode is None:
         fig = plt.figure(figsize=figsize)
@@ -755,7 +755,7 @@ def animate_stop_dashboard(
     end_t_key = "end_datetime" if use_datetime else "end_timestamp"
     stop_cols = {
         t_key: time_col,
-        end_t_key: parsed_cols[end_t_key]
+        end_t_key: traj_cols_temp[end_t_key]
     }
 
     if stops is not None:
@@ -772,8 +772,8 @@ def animate_stop_dashboard(
         coord_key1, coord_key2, _ = loader._fallback_spatial_cols(
             data.columns, traj_cols, kwargs
         )
-        x = data[parsed_cols[coord_key1]]
-        y = data[parsed_cols[coord_key2]]
+        x = data[traj_cols_temp[coord_key1]]
+        y = data[traj_cols_temp[coord_key2]]
 
     stop_barcode_cmap = stop_cmap
     stop_barcode_colors = None

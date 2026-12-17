@@ -476,12 +476,12 @@ def _detect_locations(
     column_overrides = loader._parse_traj_cols(
         data.columns, traj_cols, kwargs, warn=False, defaults={}
     )
-    parsed_cols = loader._update_schema(DEFAULT_SCHEMA, column_overrides)
+    traj_cols_temp = loader._update_schema(DEFAULT_SCHEMA, column_overrides)
     location_key = (
         'location_cluster' if method == 'infomap' or 'location_cluster' in column_overrides
         else 'location_id'
     )
-    location_col = parsed_cols[location_key]
+    location_col = traj_cols_temp[location_key]
     if data.empty:
         location_clusters = pd.Series(index=data.index, dtype='Int64', name=location_col)
         if not return_locations:
@@ -499,12 +499,12 @@ def _detect_locations(
         return location_clusters, locations
 
     coords = data[
-        [parsed_cols[coord_key1], parsed_cols[coord_key2]]
+        [traj_cols_temp[coord_key1], traj_cols_temp[coord_key2]]
     ].to_numpy(dtype='float64')
 
     if method == 'custom':
         options = dict(algorithm_kwargs or {})
-        options['traj_cols'] = parsed_cols
+        options['traj_cols'] = traj_cols_temp
         labels = np.asarray(algorithm(data=data, **options))
         if labels.ndim != 1 or len(labels) != len(data):
             raise ValueError(
@@ -611,10 +611,10 @@ def detect_locations(
     if not isinstance(data, pd.DataFrame):
         raise TypeError("data must be a pandas DataFrame")
 
-    parsed_cols = loader._parse_traj_cols(
+    traj_cols_temp = loader._parse_traj_cols(
         data.columns, traj_cols, kwargs, warn=False
     )
-    user_col = parsed_cols['user_id']
+    user_col = traj_cols_temp['user_id']
     if (
         user_col in data.columns
         and data[user_col].nunique(dropna=False) > 1

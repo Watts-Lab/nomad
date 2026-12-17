@@ -348,15 +348,15 @@ def overlapping_visits(left, right, match_location=False, traj_cols=None, right_
 
     loader._has_time_cols(left.columns, traj_cols)
     if right_traj_cols is None:
-        time_keys = ["datetime", "start_datetime", "timestamp", "start_timestamp"]
+        t_keys = ["datetime", "start_datetime", "timestamp", "start_timestamp"]
         if "timestamp" in kwargs or "start_timestamp" in kwargs:
-            time_keys = ["timestamp", "start_timestamp", "datetime", "start_datetime"]
+            t_keys = ["timestamp", "start_timestamp", "datetime", "start_datetime"]
         if "datetime" in kwargs or "start_datetime" in kwargs:
-            time_keys = ["datetime", "start_datetime", "timestamp", "start_timestamp"]
+            t_keys = ["datetime", "start_datetime", "timestamp", "start_timestamp"]
 
         right_has_time = any(
             traj_cols_temp[key] in right.columns
-            for key in time_keys
+            for key in t_keys
         )
         if not right_has_time:
             raise ValueError(
