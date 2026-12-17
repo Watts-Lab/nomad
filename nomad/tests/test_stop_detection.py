@@ -38,6 +38,7 @@ from nomad.stop_detection.sequential_algs import (
     soc_labels,
     soc_labels_per_user,
     soc_per_user,
+    soc_vectorized_labels,
 )
 from nomad.stop_detection.infostop import (
     infostop,
@@ -853,14 +854,13 @@ def test_number_labels_matches_stop_count_shared(single_user_df, shared_algo_reg
 
 # Test to check if they identify correct number of stops
 def test_lachesis_ground_truth(agent_traj_ground_truth):
-    lachesis_params = (45, 60, 3)
     traj_cols = {'user_id':'identifier',
              'x':'x',
              'y':'y',
              'timestamp':'unix_timestamp'}
-    lachesis_out = lachesis_labels(agent_traj_ground_truth,
-                                             *lachesis_params,
-                                             traj_cols)
+    lachesis_out = lachesis_labels(
+        agent_traj_ground_truth, delta_roam=60, dur_min=3, dt_max=45, traj_cols=traj_cols
+    )
 
     num_clusters = sum(lachesis_out.unique() > -1)
     assert num_clusters == 3
@@ -1088,6 +1088,82 @@ def test_soc_return_anchors_empty_schema():
 
     assert list(output.columns) == ["cluster", "anchor_time"]
     assert output.empty
+
+
+@pytest.mark.parametrize("t_key", ["timestamp", "datetime"])
+def test_soc_overlapping_containment_areas(t_key):
+    # At 300 the ping leaves the newer circle at x=80 but is still
+    # inside the earlier circle at x=0.
+    times = pd.Series([0, 60, 120, 180, 240, 300], dtype="Int64")
+    if t_key == "datetime":
+        times = pd.to_datetime(times, unit="s", utc=True)
+    data = pd.DataFrame({t_key: times, "x": [0., 0., 80., 80., 80., -50.], "y": 0.})
+    data.index = [2, 4, 6, 8, 10, 12]
+    result = soc_labels(data, delta_roam=100, dur_min=2, return_anchors=True)
+
+    assert result.index.equals(data.index)
+    assert result["cluster"].tolist() == [0] * 6
+    assert result["anchor_time"].dtype == times.dtype
+    assert result["anchor_time"].tolist() == times.iloc[[0, 1, 2, 3, 4, 4]].tolist()
+
+
+def test_soc_gap_ends_all_containment_areas():
+    data = pd.DataFrame({"timestamp": [0, 300, 1800, 2100], "x": 0., "y": 0.})
+    for algorithm in (soc_labels, soc_vectorized_labels):
+        assert algorithm(data, 100, dt_max=15, reach_back=True).tolist() == [0, 0, 1, 1]
+        assert algorithm(data, 100, dt_max=np.inf).tolist() == [0, 0, 0, 0]
+    assert soc_labels(data, 100).tolist() == [0, 0, 0, 0]
+    assert soc(data, 100)['duration'].tolist() == [35]
+
+
+def test_soc_dbscan_merges_consecutive_stops():
+    data = pd.DataFrame({
+        'timestamp': [0, 300, 600, 900, 1200],
+        'x': [0., 0., 100., 9., 9.],
+        'y': 0.,
+    })
+    options = dict(delta_roam=5, postprocessing='dbscan', eps=10)
+
+    assert soc_labels(data, delta_roam=5).tolist() == [0, 0, -1, 1, 1]
+    assert soc_labels(data, **options).tolist() == [0, 0, -1, 0, 0]
+    assert soc_labels(data, delta_roam=5, postprocessing='dbscan', eps=8).tolist() == [0, 0, -1, 1, 1]
+    assert soc_labels(data, min_pts=3, **options).tolist() == [0, 0, -1, 1, 1]
+    assert soc_labels(data, dt_max=5, **options).tolist() == [0, 0, -1, 1, 1]
+
+    stops = soc(data, **options)
+    assert stops['x'].tolist() == [4.5]
+    assert stops['duration'].tolist() == [20]
+
+
+@pytest.mark.parametrize("labels_per_user, stops_per_user", [
+    (soc_labels_per_user, soc_per_user),
+    (lachesis_labels_per_user, lachesis_per_user),
+])
+def test_dbscan_postprocessing_per_user(labels_per_user, stops_per_user):
+    data = pd.DataFrame({
+        'user_id': ['a'] * 4 + ['b'] * 4,
+        'timestamp': [0, 300, 600, 900] * 2,
+        'x': [0., 0., 9., 9., 0., 0., 18., 18.],
+        'y': 0.,
+    })
+    options = dict(delta_roam=5, postprocessing='dbscan', eps=10)
+    labels = labels_per_user(data, **options)
+    assert labels.tolist() == [0] * 6 + [1, 1]
+    stops = stops_per_user(data, **options)
+    assert stops['user_id'].tolist() == ['a', 'b', 'b']
+    assert stops['cluster'].tolist() == [0, 0, 1]
+    assert labels_per_user(data, min_pts=3, **options).tolist() == [0, 0, 1, 1] * 2
+    assert stops_per_user(data, min_pts=3, **options)['cluster'].tolist() == [0, 1] * 2
+
+
+@pytest.mark.parametrize("algorithm", [lachesis_labels, soc_labels])
+def test_dbscan_postprocessing_requires_eps_and_min_pts(algorithm):
+    data = pd.DataFrame({'timestamp': [0, 300], 'x': 0., 'y': 0.})
+    with pytest.raises(ValueError, match='eps is required'):
+        algorithm(data, delta_roam=5, postprocessing='dbscan')
+    with pytest.raises(ValueError, match='min_pts is required'):
+        algorithm(data, delta_roam=5, postprocessing='dbscan', eps=10, min_pts=None)
+
 
 ##########################################
 ####        SEQUENTIAL TESTS          #### 
@@ -2256,6 +2332,11 @@ def test_soc_matches_full_neighborhood_reference(duration, look_back, reach_back
             reach_back=reach_back, return_anchors=True,
         )
         np.testing.assert_array_equal(result['cluster'], expected)
+        vectorized = soc_vectorized_labels(
+            data, delta_roam=1, dur_min=duration, look_back=look_back,
+            reach_back=reach_back, return_anchors=True,
+        )
+        pd.testing.assert_frame_equal(result, vectorized)
         retained = expected >= 0
         np.testing.assert_array_equal(
             result.loc[retained, 'anchor_time'].to_numpy(dtype=int),
