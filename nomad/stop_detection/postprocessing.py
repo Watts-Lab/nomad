@@ -38,22 +38,28 @@ def _merge_stops_from_agg(
     use_datetime,
     time_thresh=60,
     return_relabeling=False,
+    merge_col=None,
 ):
-    """Merge a chronological single-user stop table or return its relabeling."""
+    """
+    Merge a chronological single-user stop table or return its relabeling.
+
+    Each stop with a missing location, -1, or "-1" forms its own visit. Relabeling maps each input stop's cluster to its visit.
+    """
     start_col = traj_cols[t_key]
-    end_key = 'end_datetime' if use_datetime else 'end_timestamp'
-    end_col = traj_cols[end_key]
-    end_col_present = end_col in stops.columns
+    end_t_key = 'end_datetime' if use_datetime else 'end_timestamp'
+    end_col_present = traj_cols[end_t_key] in stops.columns
     duration_col_present = traj_cols['duration'] in stops.columns
     stop_rows = stops.reset_index(drop=True)
 
     if not end_col_present:
+        if not duration_col_present:
+            raise ValueError("Stops must contain either a matching end time or duration column")
         if use_datetime:
-            stop_rows[end_col] = stop_rows[start_col] + pd.to_timedelta(
+            stop_rows[traj_cols[end_t_key]] = stop_rows[start_col] + pd.to_timedelta(
                 stop_rows[traj_cols['duration']], unit='min'
             )
         else:
-            stop_rows[end_col] = (
+            stop_rows[traj_cols[end_t_key]] = (
                 stop_rows[start_col] + stop_rows[traj_cols['duration']] * 60
             )
 
@@ -61,38 +67,29 @@ def _merge_stops_from_agg(
         pd.to_timedelta(time_thresh, unit='min')
         if use_datetime else time_thresh * 60
     )
-    location_col = traj_cols['location_id']
-    location_codes = pd.Series(pd.factorize(stop_rows[location_col], sort=False)[0])
-    same_location = location_codes.eq(location_codes.shift()) & location_codes.ne(-1)
+    if merge_col is None:
+        merge_col = traj_cols['location_id']
+    locations = stop_rows[merge_col]
+    location_codes = pd.Series(pd.factorize(locations, sort=False)[0])
+    known_location = locations.notna() & ~locations.isin([-1, '-1'])
+    same_location = known_location & location_codes.eq(location_codes.shift())
     sequence_id = (~same_location).cumsum()
     # A running maximum handles intervals contained inside a longer stop.
-    previous_end = stop_rows.groupby(sequence_id, sort=False)[end_col].cummax().shift()
+    previous_end = stop_rows.groupby(sequence_id, sort=False)[traj_cols[end_t_key]].cummax().shift()
     new_visit = (
-        ~same_location
-        | stop_rows[start_col].sub(previous_end).gt(gap_threshold)
+        ~same_location | stop_rows[start_col].sub(previous_end).gt(gap_threshold)
     ).fillna(True)
-    visit_id = new_visit.cumsum()
+    visit_id = new_visit.cumsum() - 1
     if return_relabeling:
-        relabeling = pd.Series(
-            visit_id.to_numpy() - 1,
-            index=stop_rows['cluster'],
-            name='cluster',
-        )
-        relabeling.loc[-1] = -1
-        return relabeling
+        return pd.Series(visit_id.to_numpy(), index=stop_rows['cluster'], name='cluster')
 
-    user_col = traj_cols['user_id'] if traj_cols['user_id'] in stop_rows.columns else None
-    aggregations = {
-        start_col: 'first',
-        end_col: 'max',
-        location_col: 'first',
-    }
-    if user_col is not None:
-        aggregations[user_col] = 'first'
-
-    merged = stop_rows.groupby(visit_id, sort=False).agg(aggregations)
+    columns = [start_col, traj_cols[end_t_key], merge_col]
+    if traj_cols['user_id'] in stop_rows.columns:
+        columns.append(traj_cols['user_id'])
+    merged = stop_rows.loc[new_visit, columns].copy()
+    merged[traj_cols[end_t_key]] = stop_rows.groupby(visit_id, sort=False)[traj_cols[end_t_key]].max().array
     if duration_col_present:
-        duration = merged[end_col] - merged[start_col]
+        duration = merged[traj_cols[end_t_key]] - merged[start_col]
         if use_datetime:
             duration = duration.dt.total_seconds()
         merged[traj_cols['duration']] = (duration / 60).astype(int)
@@ -100,19 +97,21 @@ def _merge_stops_from_agg(
     merged.index = stops.index[new_visit.to_numpy()]
     merged.index.name = stops.index.name
     if not end_col_present:
-        merged = merged.drop(columns=end_col)
-    merged.insert(0, 'cluster', np.arange(len(merged), dtype='int64'))
+        merged = merged.drop(columns=traj_cols[end_t_key])
+    merged.insert(0, 'cluster', visit_id[new_visit].to_numpy())
     return merged
 
 
 def merge_stops(
-    stops,
+    data,
     time_thresh=60,
     location_col=None,
     method='grid_based',
     algorithm=None,
     algorithm_kwargs=None,
     traj_cols=None,
+    merge_stop_method='break',
+    is_stop_table=None,
     **kwargs
 ):
     """
@@ -120,106 +119,129 @@ def merge_stops(
 
     Parameters
     ----------
-    stops : pd.DataFrame
-        Ping or stop table containing time and location columns. Stop tables
-        additionally contain an end time or duration. Rows must be ordered by
-        their temporal column.
-    time_thresh : int, default 60
-        Largest gap in minutes between one stop's end and the next stop's start
-        that can belong to the same visit. For custom ping-table methods, a
-        value in ``algorithm_kwargs`` takes precedence.
+    data : pd.DataFrame
+        Ping table or stop table containing time and location columns. A stop
+        table also contains an end time or duration. Rows must be ordered by time.
+    time_thresh : float, default 60
+        Largest gap in minutes between consecutive pings or between one stop's
+        end and the next stop's start in the same visit. For custom ping-table
+        methods, a value in ``algorithm_kwargs`` takes precedence.
     location_col : str, optional
         Location identifier column. Defaults to the ``location_id`` mapping in
         ``traj_cols``.
+    merge_stop_method : {'break', 'ignore'}, default 'break'
+        For ping tables, how missing location labels between pings at the same
+        location is handled. ``'break'`` keeps the stops separate; ``'ignore'``
+        merges them across the noise when the gap is within ``time_thresh``.
+        Pings with location label -1, "-1", or a missing value get the cluster
+        label -1 in the output. In stop tables, each stop with a missing location,
+        -1, or "-1" forms its own visit.
     method : {'grid_based', 'custom'}, default 'grid_based'
         Stop-detection method used for a location-labeled ping table. This is
-        ignored when ``stops`` is already a stop table.
+        ignored when ``data`` is a stop table.
     algorithm : callable, optional
         Stop-detection callable required when ``method='custom'``.
+        It must return integer cluster labels aligned with the supplied pings,
+        as a Series or a DataFrame with a ``cluster`` column.
     algorithm_kwargs : dict, optional
         Arguments for a custom stop-detection callable.
     traj_cols : dict, optional
         Trajectory-column mappings.
+    is_stop_table : bool, optional
+        Specify the input type explicitly. By default, an end time or duration
+        column identifies a stop table.
     **kwargs
         Additional trajectory-column mappings.
 
     Returns
     -------
     pd.DataFrame
-        One row per uninterrupted visit.
+        One row per visit for stop input. For ping input, the original rows
+        with updated ``cluster`` labels. Empty input is returned as supplied.
     """
-    if not isinstance(stops, pd.DataFrame):
-        raise TypeError("stops must be a pandas DataFrame")
+    if data.empty:
+        return data
 
-    traj_cols = loader._parse_traj_cols(
-        stops.columns, traj_cols, kwargs, warn=False
-    )
-    location_col = location_col or traj_cols['location_id']
-    traj_cols['location_id'] = location_col
-    if location_col not in stops.columns:
-        raise ValueError(f"Location column '{location_col}' not found in stops DataFrame")
-    user_col = traj_cols['user_id'] if traj_cols['user_id'] in stops.columns else None
-    if user_col is not None and stops[user_col].nunique(dropna=False) > 1:
+    columns = data.columns
+    t_key, use_datetime = loader._fallback_time_cols_dt(columns, traj_cols, kwargs)
+    traj_cols = loader._parse_traj_cols(columns, traj_cols, kwargs, warn=False)
+    if location_col is None:
+        location_col = traj_cols['location_id']
+    user_col = traj_cols['user_id']
+    if user_col in columns and data[user_col].nunique(dropna=False) > 1:
         raise ValueError(
             "merge_stops expects one user per call; group the input by user_id "
             "and call merge_stops for each group."
         )
-    if isinstance(time_thresh, bool) or not isinstance(time_thresh, (int, np.integer)):
-        raise TypeError("time_thresh must be an integer number of minutes")
-    if time_thresh < 0:
-        raise ValueError("time_thresh must be nonnegative")
 
-    t_key, use_datetime = loader._fallback_time_cols_dt(
-        stops.columns, traj_cols, kwargs
-    )
-    time_col = traj_cols[t_key]
-    if not stops[time_col].is_monotonic_increasing:
-        raise ValueError(f"'{time_col}' must be monotonically increasing")
-
-    end_col_present = loader._has_end_cols(stops.columns, traj_cols)
-    duration_col_present = loader._has_duration_cols(stops.columns, traj_cols)
-    if end_col_present or duration_col_present:
-        if stops.empty:
-            merged = stops.copy()
-            if 'cluster' not in merged.columns:
-                merged.insert(
-                    0,
-                    'cluster',
-                    pd.Series(index=merged.index, dtype='Int64'),
-                )
-            return merged
+    if is_stop_table is None:
+        is_stop_table = (
+            loader._has_end_cols(columns, traj_cols)
+            or loader._has_duration_cols(columns, traj_cols)
+        )
+    if is_stop_table:
         return _merge_stops_from_agg(
-            stops,
+            data,
             traj_cols=traj_cols,
             t_key=t_key,
             use_datetime=use_datetime,
             time_thresh=time_thresh,
+            merge_col=location_col,
         )
 
-    if t_key in ('start_timestamp', 'start_datetime'):
-        raise ValueError("Stops must contain either end time or duration columns")
-
+    if merge_stop_method not in ('break', 'ignore'):
+        raise ValueError("merge_stop_method must be 'break' or 'ignore'")
     if method == 'grid_based':
         if algorithm is not None or algorithm_kwargs is not None:
-            raise ValueError(
-                "algorithm and algorithm_kwargs require method='custom'"
-            )
-        # sequential_algs imports the aggregation helper used by Lachesis.
-        from nomad.stop_detection.sequential_algs import grid_based
+            raise ValueError("algorithm and algorithm_kwargs require method='custom'")
+        # Lachesis imports _merge_stops_from_agg from this module.
+        from nomad.stop_detection.sequential_algs import grid_based_labels
 
-        return grid_based(
-            stops,
-            time_thresh=time_thresh,
-            min_cluster_size=1,
-            dur_min=0,
-            traj_cols=traj_cols,
-        )
-    if method != 'custom':
+        algorithm = grid_based_labels
+    elif method != 'custom':
         raise NotImplementedError(f"merge_stops method '{method}' is not implemented")
-    if algorithm is None:
-        raise ValueError("algorithm is required when method='custom'")
 
-    options = {'time_thresh': time_thresh}
-    options.update(algorithm_kwargs or {})
-    options['traj_cols'] = traj_cols
-    return algorithm(data=stops, **options)
+    # Pass only the selected time mapping to the stop-detection algorithm.
+    for key in ('timestamp', 'datetime', 'start_timestamp', 'start_datetime'):
+        if key != t_key:
+            del traj_cols[key]
+    traj_cols['location_id'] = location_col
+    algorithm_kwargs = {
+        'time_thresh': time_thresh,
+        **(algorithm_kwargs or {}),
+        'traj_cols': traj_cols,
+    }
+    locations = data[location_col]
+    attributed = (locations.notna() & ~locations.isin([-1, '-1'])).to_numpy()
+    has_unassigned = not attributed.all()
+    split_runs = method == 'custom' and merge_stop_method == 'break' and has_unassigned
+    pings = data
+    if merge_stop_method == 'ignore':
+        batches = [attributed]
+    elif split_runs:
+        boundaries = np.flatnonzero(np.diff(attributed, prepend=False, append=False))
+        batches = (slice(start, end) for start, end in boundaries.reshape(-1, 2))
+    else:
+        batches = [slice(None)]
+        if has_unassigned:
+            # Grid labels break at missing locations. Preserve exact integer IDs.
+            location_values = locations.to_numpy(dtype=object, copy=True)
+            location_values[~attributed] = None
+            pings = data.assign(**{location_col: location_values})
+
+    labels = np.full(len(data), -1)
+    next_label = 0
+    for rows in batches:
+        batch = pings.iloc[rows]
+        if batch.empty:
+            continue
+        ping_labels = algorithm(data=batch, **algorithm_kwargs)
+        if isinstance(ping_labels, pd.DataFrame):
+            ping_labels = ping_labels['cluster']
+        if split_runs:
+            codes, clusters = pd.factorize(ping_labels.where(ping_labels.ge(0)))
+            labels[rows] = np.where(codes >= 0, codes + next_label, -1)
+            next_label += len(clusters)
+        else:
+            labels[rows] = ping_labels.to_numpy()
+    return data.assign(cluster=labels)

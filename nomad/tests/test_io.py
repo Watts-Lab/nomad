@@ -433,8 +433,8 @@ def test_sample_users_within(io_sources, park_polygons, idx, poly_variant):
 def test_fallback_spatial_with_preparsed_traj_cols():
     """Bug: pre-parsed traj_cols incorrectly detects lon/lat when only x/y present."""
     df_cols = pd.Index(['x', 'y', 'timestamp', 'cluster'])
-    traj_cols_parsed = loader._parse_traj_cols(df_cols, None, {}, warn=False)
-    coord1, coord2, use_ll = loader._fallback_spatial_cols(df_cols, traj_cols_parsed, {})
+    traj_cols = loader._parse_traj_cols(df_cols, None, {}, warn=False)
+    coord1, coord2, use_ll = loader._fallback_spatial_cols(df_cols, traj_cols, {})
     assert coord1 == 'x' and coord2 == 'y' and use_ll == False
 
 def test_fallback_spatial_prefers_xy():

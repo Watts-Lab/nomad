@@ -144,9 +144,9 @@ def estimate_contacts(
     traj_cols = loader._parse_traj_cols(stops.columns, traj_cols, kwargs, warn=False)
     loader._has_user_cols(stops.columns, traj_cols)
 
-    start_key = "start_datetime" if use_datetime else "start_timestamp"
-    end_key = "end_datetime" if use_datetime else "end_timestamp"
-    traj_cols[start_key] = traj_cols[t_key]
+    start_t_key = "start_datetime" if use_datetime else "start_timestamp"
+    end_t_key = "end_datetime" if use_datetime else "end_timestamp"
+    traj_cols[start_t_key] = traj_cols[t_key]
 
     if distance_threshold is None:
         if traj_cols["location_id"] not in stops.columns:
@@ -158,8 +158,8 @@ def estimate_contacts(
                 "Exact-location contact estimation requires non-missing location_id values."
             )
 
-    if traj_cols[end_key] in stops.columns:
-        end_time = stops[traj_cols[end_key]]
+    if traj_cols[end_t_key] in stops.columns:
+        end_time = stops[traj_cols[end_t_key]]
     elif loader._has_duration_cols(stops.columns, traj_cols):
         if use_datetime:
             end_time = stops[traj_cols[t_key]] + pd.to_timedelta(
@@ -171,9 +171,9 @@ def estimate_contacts(
     else:
         raise ValueError("Contact estimation requires an end time or duration column.")
 
-    output_cols = ["user_id_1", "user_id_2", traj_cols[start_key], "duration"]
+    output_cols = ["user_id_1", "user_id_2", traj_cols[start_t_key], "duration"]
     if complete_output:
-        output_cols.append(traj_cols[end_key])
+        output_cols.append(traj_cols[end_t_key])
         if distance_threshold is None:
             output_cols.append(traj_cols["location_id"])
         else:
@@ -244,11 +244,11 @@ def estimate_contacts(
     output = {
         "user_id_1": users[stop_1],
         "user_id_2": users[stop_2],
-        traj_cols[start_key]: contact_start,
+        traj_cols[start_t_key]: contact_start,
         "duration": (duration // 60).astype(int),
     }
     if complete_output:
-        output[traj_cols[end_key]] = contact_end
+        output[traj_cols[end_t_key]] = contact_end
         if distance_threshold is None:
             output[traj_cols["location_id"]] = stops[traj_cols["location_id"]].iloc[stop_1].reset_index(drop=True)
         else:
@@ -332,7 +332,7 @@ def overlapping_visits(left, right, match_location=False, traj_cols=None, right_
     else:
         right_schema_input = right_traj_cols
         right_kwargs = {}
-    temp_traj_cols = loader._parse_traj_cols(right.columns, right_schema_input, right_kwargs)
+    traj_cols_temp = loader._parse_traj_cols(right.columns, right_schema_input, right_kwargs)
     right_schema_hint = ""
     if right_traj_cols is None:
         right_schema_hint = (
@@ -342,21 +342,21 @@ def overlapping_visits(left, right, match_location=False, traj_cols=None, right_
         )
 
     left_uid_key = traj_cols["user_id"]
-    right_uid_key = temp_traj_cols["user_id"]
+    right_uid_key = traj_cols_temp["user_id"]
     left_loc_key = traj_cols["location_id"]
-    right_loc_key = temp_traj_cols["location_id"]
+    right_loc_key = traj_cols_temp["location_id"]
 
     loader._has_time_cols(left.columns, traj_cols)
     if right_traj_cols is None:
-        time_keys = ["datetime", "start_datetime", "timestamp", "start_timestamp"]
+        t_keys = ["datetime", "start_datetime", "timestamp", "start_timestamp"]
         if "timestamp" in kwargs or "start_timestamp" in kwargs:
-            time_keys = ["timestamp", "start_timestamp", "datetime", "start_datetime"]
+            t_keys = ["timestamp", "start_timestamp", "datetime", "start_datetime"]
         if "datetime" in kwargs or "start_datetime" in kwargs:
-            time_keys = ["datetime", "start_datetime", "timestamp", "start_timestamp"]
+            t_keys = ["datetime", "start_datetime", "timestamp", "start_timestamp"]
 
         right_has_time = any(
-            temp_traj_cols[key] in right.columns
-            for key in time_keys
+            traj_cols_temp[key] in right.columns
+            for key in t_keys
         )
         if not right_has_time:
             raise ValueError(
@@ -367,7 +367,7 @@ def overlapping_visits(left, right, match_location=False, traj_cols=None, right_
                 + right_schema_hint
             )
     else:
-        loader._has_time_cols(right.columns, temp_traj_cols)
+        loader._has_time_cols(right.columns, traj_cols_temp)
 
     if left_loc_key not in left.columns:
         raise ValueError(
@@ -397,8 +397,8 @@ def overlapping_visits(left, right, match_location=False, traj_cols=None, right_
     left_e_t_key = traj_cols["end_datetime" if left_use_datetime else "end_timestamp"]
 
     right_t_name, right_use_datetime = loader._fallback_time_cols_dt(right.columns, right_schema_input, right_kwargs)
-    right_t_key = temp_traj_cols[right_t_name]
-    right_e_t_key = temp_traj_cols["end_datetime" if right_use_datetime else "end_timestamp"]
+    right_t_key = traj_cols_temp[right_t_name]
+    right_e_t_key = traj_cols_temp["end_datetime" if right_use_datetime else "end_timestamp"]
 
     if not (loader._has_end_cols(left.columns, traj_cols) or loader._has_duration_cols(left.columns, traj_cols)):
         raise ValueError(
@@ -406,7 +406,7 @@ def overlapping_visits(left, right, match_location=False, traj_cols=None, right_
                 list(left.columns)
             )
         )
-    if not (loader._has_end_cols(right.columns, temp_traj_cols) or loader._has_duration_cols(right.columns, temp_traj_cols)):
+    if not (loader._has_end_cols(right.columns, traj_cols_temp) or loader._has_duration_cols(right.columns, traj_cols_temp)):
         raise ValueError(
             "Missing required (end or duration) temporal columns for right visits dataframe in columns {}.{}".format(
                 list(right.columns),
@@ -421,9 +421,9 @@ def overlapping_visits(left, right, match_location=False, traj_cols=None, right_
             left[left_e_t_key] = left[left_t_key] + left[traj_cols["duration"]] * 60
     if right_e_t_key not in right.columns:
         if right_use_datetime:
-            right[right_e_t_key] = right[right_t_key] + pd.to_timedelta(right[temp_traj_cols["duration"]], unit="m")
+            right[right_e_t_key] = right[right_t_key] + pd.to_timedelta(right[traj_cols_temp["duration"]], unit="m")
         else:
-            right[right_e_t_key] = right[right_t_key] + right[temp_traj_cols["duration"]] * 60
+            right[right_e_t_key] = right[right_t_key] + right[traj_cols_temp["duration"]] * 60
 
     if left_use_datetime:
         left["temp_t_key"] = filters.to_timestamp(left[left_t_key])
