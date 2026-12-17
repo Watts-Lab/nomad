@@ -57,6 +57,7 @@ def agent_traj_ground_truth():
         dt_max=45,
         delta_roam=60,
         dur_min=3,
+        coord_agg='medoid',
         traj_cols=traj_cols,
         complete_output=True,
         keep_col_names=False

@@ -34,6 +34,11 @@ from nomad.stop_detection.sequential_algs import (
     lachesis_labels,
     lachesis_labels_per_user,
     lachesis_per_user,
+    soc,
+    soc_labels,
+    soc_labels_per_user,
+    soc_per_user,
+    soc_vectorized_labels,
 )
 from nomad.stop_detection.infostop import (
     infostop,
@@ -150,6 +155,10 @@ def coordinate_label_case_registry(stop_test_params):
             "single_kwargs": {"dt_max": dt_max, "delta_roam": dist_thresh, "dur_min": 5},
             "two_stop_kwargs": {"dt_max": 5, "delta_roam": dist_thresh, "dur_min": 5},
         },
+        "soc": {
+            "fn": soc_labels,
+            "two_stop_kwargs": {"delta_roam": dist_thresh, "dur_min": 5},
+        },
         "dbstop": {
             "fn": dbstop_labels,
             "single_kwargs": {"time_thresh": dt_max, "dist_thresh": dist_thresh, "min_pts": min_pts},
@@ -238,6 +247,10 @@ def latlon_xy_consistency_case_registry():
                 # Required argument; other behavior uses implementation defaults.
                 "delta_roam": 100,
             },
+        },
+        "soc": {
+            "fn": soc,
+            "kwargs": {"delta_roam": 50},
         },
         "dbstop": {
             "fn": dbstop,
@@ -329,6 +342,12 @@ def label_concat_case_registry(stop_test_params):
             "traj_cols": {"timestamp": "timestamp", "x": "x", "y": "y"},
             "supports_return_cores": False,
         },
+        "soc": {
+            "fn": soc_labels,
+            "kwargs": {"delta_roam": dist_thresh, "dur_min": 5},
+            "traj_cols": {"timestamp": "timestamp", "x": "x", "y": "y"},
+            "supports_return_cores": False,
+        },
         "sequential": {
             "fn": detect_stops_labels,
             "kwargs": {"delta_roam": dist_thresh, "dt_max": dt_max, "dur_min": 5, "method": "sliding"},
@@ -366,6 +385,10 @@ def stop_df_schema_case_registry():
         "lachesis": {
             "fn": lachesis,
             "kwargs": {"delta_roam": 100},
+        },
+        "soc": {
+            "fn": soc,
+            "kwargs": {"delta_roam": 50},
         },
         "dbstop": {
             "fn": dbstop,
@@ -422,6 +445,12 @@ def per_user_wrapper_case_registry():
             "label_fn": lachesis_labels_per_user,
             "single_user_label_fn": lachesis_labels,
             "kwargs": {"dt_max": 60, "delta_roam": 100, "dur_min": 5},
+        },
+        "soc": {
+            "stop_fn": soc_per_user,
+            "label_fn": soc_labels_per_user,
+            "single_user_label_fn": soc_labels,
+            "kwargs": {"delta_roam": 50, "dur_min": 5},
         },
         "sequential": {
             "stop_fn": detect_stops_per_user,
@@ -598,6 +627,7 @@ def _assert_two_stops(labels):
     [
         pytest.param("sequential", id="sequential"),
         pytest.param("lachesis", id="lachesis"),
+        pytest.param("soc", id="soc"),
         pytest.param("dbstop", id="dbstop"),
         pytest.param("tadbscan", id="tadbscan"),
         pytest.param("seqscan", id="seqscan"),
@@ -676,6 +706,7 @@ def test_coordinate_label_algorithms_single_stop_fixture(
         pytest.param("tadbscan", id="tadbscan"),
         pytest.param("seqscan", id="seqscan"),
         pytest.param("hdbscan", id="hdbscan"),
+        pytest.param("soc", id="soc"),
         pytest.param("infostop", id="infostop"),
     ],
 )
@@ -823,14 +854,13 @@ def test_number_labels_matches_stop_count_shared(single_user_df, shared_algo_reg
 
 # Test to check if they identify correct number of stops
 def test_lachesis_ground_truth(agent_traj_ground_truth):
-    lachesis_params = (45, 60, 3)
     traj_cols = {'user_id':'identifier',
              'x':'x',
              'y':'y',
              'timestamp':'unix_timestamp'}
-    lachesis_out = lachesis_labels(agent_traj_ground_truth,
-                                             *lachesis_params,
-                                             traj_cols)
+    lachesis_out = lachesis_labels(
+        agent_traj_ground_truth, delta_roam=60, dur_min=3, dt_max=45, traj_cols=traj_cols
+    )
 
     num_clusters = sum(lachesis_out.unique() > -1)
     assert num_clusters == 3
@@ -917,6 +947,223 @@ def test_lachesis_does_not_recheck_initial_window_endpoint(monkeypatch):
 
     assert len(calls) == 1
     assert calls[0].tolist() == [0.2, 0.0]
+
+def test_soc_stationary_then_move():
+    data = pd.DataFrame(
+        {
+            "timestamp": [0, 60, 120, 180, 240, 300],
+            "x": [0.0, 0.0, 0.0, 0.0, 100.0, 200.0],
+            "y": [0.0] * 6,
+        }
+    )
+
+    labels = soc_labels(data, delta_roam=1, dur_min=2)
+
+    assert labels.tolist() == [0, 0, 0, 0, -1, -1]
+
+
+def test_soc_look_back_controls_core_labeling():
+    data = pd.DataFrame(
+        {
+            "timestamp": [0, 60, 120, 180, 240, 300],
+            "x": [0.0, 0.6, 1.2, 1.8, 2.4, 10.0],
+            "y": [0.0] * 6,
+        }
+    )
+
+    # A slow drift: each forward Eps-sequence holds only the next ping, so
+    # pings 1 to 3 are core only through the ping behind them.
+    assert soc_labels(data, delta_roam=1, dur_min=2).tolist() == [-1, 0, 0, 0, 0, -1]
+    assert soc_labels(data, delta_roam=1, dur_min=2, look_back=False).tolist() == [-1] * 6
+    assert soc(data, delta_roam=1, dur_min=2)['duration'].tolist() == [3]
+
+
+def test_soc_reachability_uses_any_covering_core():
+    data = pd.DataFrame(
+        {
+            "timestamp": np.arange(16) * 60,
+            "x": [0.0] * 5 + [0.9] * 5 + [-0.5] + [0.0] * 5,
+            "y": [0.0] * 16,
+        }
+    )
+
+    # Ping 10 leaves the circle of the latest core ping (x=0.9) but stays in
+    # the circle of the earlier core pings (x=0).
+    assert soc_labels(data, delta_roam=1, dur_min=3).tolist() == [0] * 16
+
+
+def test_soc_reach_back_links_cores_through_backward_sequences():
+    data = pd.DataFrame(
+        {
+            "timestamp": [0, 60, 120, 180, 200, 320, 420],
+            "x": [0.0, 0.0, 0.9, -0.5, -1.3, -2.0, 10.0],
+            "y": [0.0] * 7,
+        }
+    )
+
+    # Ping 3 ends the forward Eps-sequence of core ping 0 and lies in the
+    # backward Eps-sequence of core ping 4.
+    assert soc_labels(data, delta_roam=1, dur_min=2).tolist() == [0, 0, 0, 0, 1, 1, -1]
+    assert soc_labels(data, delta_roam=1, dur_min=2, reach_back=True).tolist() == [0, 0, 0, 0, 0, 0, -1]
+    assert len(soc(data, delta_roam=1, dur_min=2, reach_back=True)) == 1
+
+
+def test_soc_isolated_pings_are_not_core_despite_long_gaps():
+    data = pd.DataFrame(
+        {
+            "timestamp": [0, 60, 1260, 1320],
+            "x": [0.0, 10.0, 20.0, 30.0],
+            "y": [0.0] * 4,
+        }
+    )
+
+    labels = soc_labels(data, delta_roam=1, dur_min=10)
+
+    assert labels.tolist() == [-1, -1, -1, -1]
+
+
+def test_soc_keeps_trailing_reachable_pings():
+    data = pd.DataFrame(
+        {
+            "timestamp": [0, 100, 130, 160, 190],
+            "x": [-0.8, 0.0, 0.0, 0.9, 5.0],
+            "y": [0.0] * 5,
+        }
+    )
+
+    labels = soc_labels(data, delta_roam=1, dur_min=2)
+
+    assert labels.tolist() == [0, 0, 0, 0, -1]
+
+
+def test_soc_reachability_uses_immediately_preceding_core():
+    data = pd.DataFrame(
+        {
+            # The second stop needs 120 seconds between its observed endpoints.
+            "timestamp": [0, 60, 120, 180, 200, 320, 420],
+            "x": [0.0, 0.0, 0.9, -0.5, -1.3, -2.0, 10.0],
+            "y": [0.0] * 7,
+        }
+    )
+
+    labels = soc_labels(data, delta_roam=1, dur_min=2)
+
+    assert labels.tolist() == [0, 0, 0, 0, 1, 1, -1]
+
+
+def test_soc_adjacent_core_pings_outside_circle_split_stops():
+    data = pd.DataFrame(
+        {
+            "timestamp": [0, 60, 120, 180, 240, 300],
+            "x": [0.0, 0.0, 0.0, 100.0, 100.0, 100.0],
+            "y": [0.0] * 6,
+        }
+    )
+
+    labels = soc_labels(data, delta_roam=1, dur_min=2)
+
+    assert labels.tolist() == [0, 0, 0, 1, 1, 1]
+
+
+def test_soc_return_anchors_uses_active_core_ping():
+    data = pd.DataFrame(
+        {
+            # The later core sequence spans exactly 120 seconds (120 to 240).
+            "timestamp": [0, 100, 110, 120, 240, 340],
+            "x": [-0.5, 0.0, 0.9, -0.5, -0.5, 10.0],
+            "y": [0.0] * 6,
+        }
+    )
+
+    output = soc_labels(data, delta_roam=1, dur_min=2, return_anchors=True)
+
+    assert output["cluster"].tolist() == [-1, 0, 0, 0, 0, -1]
+    assert output["anchor_time"].tolist() == [pd.NA, 100, 100, 120, 240, pd.NA]
+
+
+def test_soc_return_anchors_empty_schema():
+    data = pd.DataFrame({"timestamp": [0], "x": [0.0], "y": [0.0]}).iloc[:0]
+
+    output = soc_labels(data, delta_roam=1, return_anchors=True)
+
+    assert list(output.columns) == ["cluster", "anchor_time"]
+    assert output.empty
+
+
+@pytest.mark.parametrize("t_key", ["timestamp", "datetime"])
+def test_soc_overlapping_containment_areas(t_key):
+    # At 300 the ping leaves the newer circle at x=80 but is still
+    # inside the earlier circle at x=0.
+    times = pd.Series([0, 60, 120, 180, 240, 300], dtype="Int64")
+    if t_key == "datetime":
+        times = pd.to_datetime(times, unit="s", utc=True)
+    data = pd.DataFrame({t_key: times, "x": [0., 0., 80., 80., 80., -50.], "y": 0.})
+    data.index = [2, 4, 6, 8, 10, 12]
+    result = soc_labels(data, delta_roam=100, dur_min=2, return_anchors=True)
+
+    assert result.index.equals(data.index)
+    assert result["cluster"].tolist() == [0] * 6
+    assert result["anchor_time"].dtype == times.dtype
+    assert result["anchor_time"].tolist() == times.iloc[[0, 1, 2, 3, 4, 4]].tolist()
+
+
+def test_soc_gap_ends_all_containment_areas():
+    data = pd.DataFrame({"timestamp": [0, 300, 1800, 2100], "x": 0., "y": 0.})
+    for algorithm in (soc_labels, soc_vectorized_labels):
+        assert algorithm(data, 100, dt_max=15, reach_back=True).tolist() == [0, 0, 1, 1]
+        assert algorithm(data, 100, dt_max=np.inf).tolist() == [0, 0, 0, 0]
+    assert soc_labels(data, 100).tolist() == [0, 0, 0, 0]
+    assert soc(data, 100)['duration'].tolist() == [35]
+
+
+def test_soc_dbscan_merges_consecutive_stops():
+    data = pd.DataFrame({
+        'timestamp': [0, 300, 600, 900, 1200],
+        'x': [0., 0., 100., 9., 9.],
+        'y': 0.,
+    })
+    options = dict(delta_roam=5, postprocessing='dbscan', eps=10)
+
+    assert soc_labels(data, delta_roam=5).tolist() == [0, 0, -1, 1, 1]
+    assert soc_labels(data, **options).tolist() == [0, 0, -1, 0, 0]
+    assert soc_labels(data, delta_roam=5, postprocessing='dbscan', eps=8).tolist() == [0, 0, -1, 1, 1]
+    assert soc_labels(data, min_pts=3, **options).tolist() == [0, 0, -1, 1, 1]
+    assert soc_labels(data, dt_max=5, **options).tolist() == [0, 0, -1, 1, 1]
+
+    stops = soc(data, **options)
+    assert stops['x'].tolist() == [4.5]
+    assert stops['duration'].tolist() == [20]
+
+
+@pytest.mark.parametrize("labels_per_user, stops_per_user", [
+    (soc_labels_per_user, soc_per_user),
+    (lachesis_labels_per_user, lachesis_per_user),
+])
+def test_dbscan_postprocessing_per_user(labels_per_user, stops_per_user):
+    data = pd.DataFrame({
+        'user_id': ['a'] * 4 + ['b'] * 4,
+        'timestamp': [0, 300, 600, 900] * 2,
+        'x': [0., 0., 9., 9., 0., 0., 18., 18.],
+        'y': 0.,
+    })
+    options = dict(delta_roam=5, postprocessing='dbscan', eps=10)
+    labels = labels_per_user(data, **options)
+    assert labels.tolist() == [0] * 6 + [1, 1]
+    stops = stops_per_user(data, **options)
+    assert stops['user_id'].tolist() == ['a', 'b', 'b']
+    assert stops['cluster'].tolist() == [0, 0, 1]
+    assert labels_per_user(data, min_pts=3, **options).tolist() == [0, 0, 1, 1] * 2
+    assert stops_per_user(data, min_pts=3, **options)['cluster'].tolist() == [0, 1] * 2
+
+
+@pytest.mark.parametrize("algorithm", [lachesis_labels, soc_labels])
+def test_dbscan_postprocessing_requires_eps_and_min_pts(algorithm):
+    data = pd.DataFrame({'timestamp': [0, 300], 'x': 0., 'y': 0.})
+    with pytest.raises(ValueError, match='eps is required'):
+        algorithm(data, delta_roam=5, postprocessing='dbscan')
+    with pytest.raises(ValueError, match='min_pts is required'):
+        algorithm(data, delta_roam=5, postprocessing='dbscan', eps=10, min_pts=None)
+
 
 ##########################################
 ####        SEQUENTIAL TESTS          #### 
@@ -1125,6 +1372,7 @@ def test_sequential_noise_tolerance_stop_summary():
         pytest.param("seqscan", id="seqscan"),
         pytest.param("hdbscan", id="hdbscan"),
         pytest.param("lachesis", id="lachesis"),
+        pytest.param("soc", id="soc"),
         pytest.param("sequential", id="sequential"),
         pytest.param("infostop", id="infostop"),
     ],
@@ -1161,6 +1409,7 @@ def test_per_user_wrapper_outputs_valid_stop_df(per_user_test_data, per_user_wra
         pytest.param("seqscan", id="seqscan"),
         pytest.param("hdbscan", id="hdbscan"),
         pytest.param("lachesis", id="lachesis"),
+        pytest.param("soc", id="soc"),
         pytest.param("sequential", id="sequential"),
         pytest.param("infostop", id="infostop"),
     ],
@@ -1246,6 +1495,7 @@ def test_sequential_temporal_gap_breaks_stop(simple_traj, stop_test_params):
         pytest.param("tadbscan", id="tadbscan"),
         pytest.param("seqscan", id="seqscan"),
         pytest.param("hdbscan", id="hdbscan"),
+        pytest.param("soc", id="soc"),
         pytest.param("infostop", id="infostop"),
     ],
 )
@@ -1328,6 +1578,7 @@ def test_density_label_algorithms_latlon_vs_xy_consistency(base_df, latlon_xy_la
         pytest.param("seqscan", False, id="seqscan-series"),
         pytest.param("seqscan", True, id="seqscan-cores"),
         pytest.param("lachesis", False, id="lachesis-series"),
+        pytest.param("soc", False, id="soc-series"),
         pytest.param("sequential", False, id="sequential-series"),
         pytest.param("hdbscan", False, id="hdbscan-series"),
         pytest.param("hdbscan", True, id="hdbscan-cores"),
@@ -1598,6 +1849,21 @@ def empty_complete_case_registry():
             },
             "expected_cols": {'longitude', 'latitude', 'timestamp', 'diameter', 'n_pings', 'end_timestamp', 'duration', 'max_gap'},
         },
+        "soc": {
+            "fn": soc,
+            "kwargs": {
+                "delta_roam": 50,
+                "dur_min": 5,
+                "complete_output": True,
+                "traj_cols": {
+                    'timestamp': 'timestamp',
+                    'longitude': 'longitude',
+                    'latitude': 'latitude',
+                    'user_id': 'user_id',
+                },
+            },
+            "expected_cols": {'longitude', 'latitude', 'timestamp', 'diameter', 'n_pings', 'end_timestamp', 'duration', 'max_gap'},
+        },
         "tadbscan": {
             "fn": ta_dbscan,
             "kwargs": {
@@ -1738,6 +2004,21 @@ def empty_xy_case_registry():
             },
             "expected_cols": {'x', 'y', 'timestamp', 'duration'},
         },
+        "soc": {
+            "fn": soc,
+            "kwargs": {
+                "delta_roam": 50,
+                "dur_min": 5,
+                "complete_output": False,
+                "traj_cols": {
+                    'timestamp': 'timestamp',
+                    'x': 'x',
+                    'y': 'y',
+                    'user_id': 'user_id',
+                },
+            },
+            "expected_cols": {'x', 'y', 'timestamp', 'duration'},
+        },
         "tadbscan": {
             "fn": ta_dbscan,
             "kwargs": {
@@ -1815,6 +2096,7 @@ def empty_xy_case_registry():
         pytest.param("sequential", id="sequential"),
         pytest.param("hdbscan", id="hdbscan"),
         pytest.param("lachesis", id="lachesis"),
+        pytest.param("soc", id="soc"),
         pytest.param("tadbscan", id="tadbscan"),
         pytest.param("dbstop", id="dbstop"),
         pytest.param("seqscan", id="seqscan"),
@@ -1837,6 +2119,7 @@ def test_empty_dataframe_complete_output(empty_traj, empty_complete_case_registr
         pytest.param("sequential", id="sequential"),
         pytest.param("hdbscan", id="hdbscan"),
         pytest.param("lachesis", id="lachesis"),
+        pytest.param("soc", id="soc"),
         pytest.param("tadbscan", id="tadbscan"),
         pytest.param("dbstop", id="dbstop"),
         pytest.param("seqscan", id="seqscan"),
@@ -1994,3 +2277,77 @@ def test_st_hdbscan_delta_roam(hdbscan_traj):
         delta_roam=50, traj_cols=traj_cols
     )
     assert isinstance(stops, pd.DataFrame)
+
+
+def _soc_reference(data, radius, duration, look_back=True, reach_back=False):
+    """Full scalar Eps-sequences and pairwise links, independent of the batched expansion."""
+    coords = data[['x', 'y']].to_numpy()
+    times = data['timestamp'].to_numpy()
+    n = len(data)
+    first, last = np.arange(n), np.arange(n)
+    for anchor in range(n):
+        while first[anchor] > 0 and np.linalg.norm(coords[first[anchor] - 1] - coords[anchor]) <= radius:
+            first[anchor] -= 1
+        while last[anchor] + 1 < n and np.linalg.norm(coords[last[anchor] + 1] - coords[anchor]) <= radius:
+            last[anchor] += 1
+    core = times[last] - times[first if look_back else np.arange(n)] >= duration * 60
+
+    # linked[i]: pings i and i + 1 share the Eps-sequence of one core ping
+    linked = np.zeros(max(n - 1, 0), dtype=bool)
+    for anchor in np.flatnonzero(core):
+        linked[anchor:last[anchor]] = True
+        if reach_back:
+            linked[first[anchor]:anchor] = True
+
+    labels = np.full(n, -1)
+    anchors = np.full(n, -1)
+    run = np.concatenate([[0], np.cumsum(~linked)])
+    cluster = -1
+    for run_id in np.unique(run):
+        run_cores = np.flatnonzero(core & (run == run_id))
+        if len(run_cores):
+            cluster += 1
+            for position in np.flatnonzero(run == run_id):
+                labels[position] = cluster
+                earlier = run_cores[run_cores <= position]
+                anchors[position] = earlier[-1] if len(earlier) else run_cores[0]
+    return labels, anchors, core
+
+
+@pytest.mark.parametrize('reach_back', [False, True])
+@pytest.mark.parametrize('look_back', [True, False])
+@pytest.mark.parametrize('duration', [0, 0.5, 2, 100])
+def test_soc_matches_full_neighborhood_reference(duration, look_back, reach_back):
+    rng = np.random.default_rng(440)
+    for size in [1, 2, 5, 20, 50]:
+        # Discrete coordinates exercise exact radius boundaries and repeated pings.
+        data = pd.DataFrame({
+            'timestamp': np.cumsum(rng.integers(0, 120, size)),
+            'x': rng.integers(-2, 3, size) / 2,
+            'y': rng.integers(-2, 3, size) / 2,
+        })
+        expected, anchors, core = _soc_reference(data, 1, duration, look_back, reach_back)
+        result = soc_labels(
+            data, delta_roam=1, dur_min=duration, look_back=look_back,
+            reach_back=reach_back, return_anchors=True,
+        )
+        np.testing.assert_array_equal(result['cluster'], expected)
+        vectorized = soc_vectorized_labels(
+            data, delta_roam=1, dur_min=duration, look_back=look_back,
+            reach_back=reach_back, return_anchors=True,
+        )
+        pd.testing.assert_frame_equal(result, vectorized)
+        retained = expected >= 0
+        np.testing.assert_array_equal(
+            result.loc[retained, 'anchor_time'].to_numpy(dtype=int),
+            data['timestamp'].to_numpy()[anchors[retained]],
+        )
+        assert result.loc[~retained, 'anchor_time'].isna().all()
+        assert (expected[core] >= 0).all()
+
+
+def test_soc_short_sequence_does_not_include_following_gap():
+    data = pd.DataFrame({
+        'timestamp': [0, 30, 3600], 'x': [0.0, 0.0, 100.0], 'y': [0.0] * 3,
+    })
+    assert soc_labels(data, delta_roam=1, dur_min=1).tolist() == [-1, -1, -1]
