@@ -116,10 +116,10 @@ def shared_algo_registry():
             "stop_fn": detect_stops,
             "extra_kwargs": {"method": "centroid"},
         },
-        "sequential-median": {
+        "sequential-medoid": {
             "label_fn": detect_stops_labels,
             "stop_fn": detect_stops,
-            "extra_kwargs": {"method": "median"},
+            "extra_kwargs": {"method": "medoid"},
         },
     }
 
@@ -140,10 +140,10 @@ def coordinate_label_case_registry(stop_test_params):
             "single_kwargs": {"dt_max": dt_max, "delta_roam": dist_thresh, "dur_min": 5, "method": "centroid"},
             "two_stop_kwargs": {"dt_max": 5, "delta_roam": dist_thresh, "dur_min": 5, "method": "centroid"},
         },
-        "sequential-median": {
+        "sequential-medoid": {
             "fn": detect_stops_labels,
-            "single_kwargs": {"dt_max": dt_max, "delta_roam": dist_thresh, "dur_min": 5, "method": "median"},
-            "two_stop_kwargs": {"dt_max": 5, "delta_roam": dist_thresh, "dur_min": 5, "method": "median"},
+            "single_kwargs": {"dt_max": dt_max, "delta_roam": dist_thresh, "dur_min": 5, "method": "medoid"},
+            "two_stop_kwargs": {"dt_max": 5, "delta_roam": dist_thresh, "dur_min": 5, "method": "medoid"},
         },
         "lachesis": {
             "fn": lachesis_labels,
@@ -641,7 +641,7 @@ def test_stop_output_is_valid_stop_df(base_df, stop_df_schema_case_registry, sto
     [
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
-        pytest.param("sequential-median", id="sequential-median"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
         pytest.param("lachesis", id="lachesis"),
         pytest.param("dbstop", id="dbstop"),
         pytest.param("tadbscan", id="tadbscan"),
@@ -670,7 +670,7 @@ def test_coordinate_label_algorithms_single_stop_fixture(
     [
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
-        pytest.param("sequential-median", id="sequential-median"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
         pytest.param("lachesis", id="lachesis"),
         pytest.param("dbstop", id="dbstop"),
         pytest.param("tadbscan", id="tadbscan"),
@@ -719,7 +719,7 @@ def test_hdbscan_respects_explicit_xy_column_names(two_stop_traj):
         pytest.param("lachesis", id="lachesis"),
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
-        pytest.param("sequential-median", id="sequential-median"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
     ],
 )
 def test_labels_single_stop_shared(simple_traj, stop_test_params, shared_algo_registry, algo_name):
@@ -742,7 +742,7 @@ def test_labels_single_stop_shared(simple_traj, stop_test_params, shared_algo_re
         pytest.param("lachesis", id="lachesis"),
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
-        pytest.param("sequential-median", id="sequential-median"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
     ],
 )
 def test_labels_too_sparse_shared(simple_traj, stop_test_params, shared_algo_registry, algo_name):
@@ -764,7 +764,7 @@ def test_labels_too_sparse_shared(simple_traj, stop_test_params, shared_algo_reg
         pytest.param("lachesis", id="lachesis"),
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
-        pytest.param("sequential-median", id="sequential-median"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
     ],
 )
 def test_labels_insufficient_duration_shared(simple_traj, stop_test_params, shared_algo_registry, algo_name):
@@ -786,7 +786,7 @@ def test_labels_insufficient_duration_shared(simple_traj, stop_test_params, shar
         pytest.param("lachesis", id="lachesis"),
         pytest.param("sequential-sliding", id="sequential-sliding"),
         pytest.param("sequential-centroid", id="sequential-centroid"),
-        pytest.param("sequential-median", id="sequential-median"),
+        pytest.param("sequential-medoid", id="sequential-medoid"),
     ],
 )
 def test_number_labels_matches_stop_count_shared(single_user_df, shared_algo_registry, algo_name):
@@ -870,7 +870,7 @@ def test_lachesis_measures_lon_lat_distances_in_meters():
     assert lachesis_labels(data, dt_max=60, delta_roam=50).tolist() == [0] * 10
 
 
-@pytest.mark.parametrize("method", ["sliding", "centroid", "median"])
+@pytest.mark.parametrize("method", ["sliding", "centroid", "medoid"])
 def test_detect_stops_measures_lon_lat_distances_in_meters(method):
     # Alternating pings 39 m apart form a stop; 1 km apart they do not.
     near, far = [pd.DataFrame({

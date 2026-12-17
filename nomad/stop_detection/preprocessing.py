@@ -105,15 +105,15 @@ def _find_neighbors(data, time_thresh, traj_cols, dist_thresh=None,
         # Internal haversine convention for sklearn BallTree is [latitude, longitude] in radians.
         # Public-facing APIs may accept lon/lat columns, but tree/query inputs must follow this order.
         coords = np.radians(
-            data[[traj_cols["latitude"], traj_cols["longitude"]]].values
+            data[[traj_cols["latitude"], traj_cols["longitude"]]].to_numpy(dtype='float64')
         )
     else:
-        coords = data[[traj_cols["x"], traj_cols["y"]]].values
+        coords = data[[traj_cols["x"], traj_cols["y"]]].to_numpy(dtype='float64')
 
     if use_datetime:
-        times = to_timestamp(data[traj_cols["datetime"]]).values
+        times = to_timestamp(data[traj_cols["datetime"]]).to_numpy()
     else:
-        times = data[traj_cols["timestamp"]].values
+        times = data[traj_cols["timestamp"]].to_numpy()
 
     temp_result = _find_temp_neighbors(times, time_thresh, return_tree=return_trees, relabel_nodes=False)
     time_graph, t_tree = temp_result if return_trees else (temp_result, None)

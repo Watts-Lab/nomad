@@ -1,4 +1,3 @@
-from bisect import insort
 
 import geopandas as gpd
 import numpy as np
@@ -14,8 +13,8 @@ from nomad.visit_attribution.visit_attribution import _detect_locations
 def detect_stops_labels(
     data,
     delta_roam=100,
-    dt_max=15.0,
-    dur_min=5.0,
+    dt_max=15,
+    dur_min=5,
     method='sliding',
     traj_cols=None,
     max_distance_threshold=None,
@@ -37,13 +36,14 @@ def detect_stops_labels(
         Input trajectory with spatial and temporal columns.
     delta_roam : float, default 100
         Maximum distance threshold in meters (for haversine) or map units (for euclidean).
-    dt_max : float, default 15.0
+    dt_max : float, default 15
         Maximum allowed gap in minutes between consecutive pings in a stop (including skipped pings).
-    dur_min : float, default 5.0
+    dur_min : float, default 5
         Minimum duration in minutes for a valid stop.
     method : str, default 'sliding'
-        The method used to define the circular containment area of the stop detection algorithm, depending on the center of the circular area, or "anchor" point for the active candidate stop: 'sliding' (first point), 'centroid'
-        (running mean) or 'median' (running median).
+        Anchor for both distance thresholds. 'sliding' uses the first ping,
+        'centroid' the mean of accepted pings, and 'medoid' the accepted ping
+        with the smallest sum of distances to the others.
     traj_cols : dict, optional
         Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
     max_distance_threshold : float, optional
@@ -73,7 +73,7 @@ def detect_stops_labels(
 
     if data.empty:
         return utils._get_empty_aux_df()
-    if method not in {"sliding", "centroid", "median"}:
+    if method not in {"sliding", "centroid", "medoid"}:
         raise ValueError(f"Unknown method: {method}")
 
     # Extract coordinates and time
@@ -82,6 +82,10 @@ def detect_stops_labels(
         coords = coords[:, ::-1]  # haversine helpers expect [lat, lon]
     times = (to_timestamp(data[traj_cols[t_key]]) if use_datetime else data[traj_cols[t_key]]).to_numpy()
     
+    dt_max_seconds = dt_max * 60
+    dur_min_seconds = dur_min * 60
+    metric = 'haversine' if use_lon_lat else 'euclidean'
+
     # Initialize all labels as noise (-1)
     n = len(data)
     labels = np.full(n, -1, dtype=int)
@@ -93,15 +97,15 @@ def detect_stops_labels(
         anchor_coords = coords[i]
         start_time = times[i]
         k = 0  # counter of skipped pings
-        if method == 'median':
-            # Sorted coordinates per axis keep the window median incremental.
-            sorted_coords = [[c] for c in coords[i]]
+        if method == 'medoid':
+            accepted = [i]
+            sum_distances = np.zeros(1)
         
         # Slide window forward
         while j < n:
             # Check for temporal gap
-            time_gap = (times[j] - times[j-1]) / 60  # Convert to minutes
-            if time_gap > dt_max:
+            time_gap = times[j] - times[j - 1]
+            if time_gap > dt_max_seconds:
                 break
 
             if use_lon_lat:
@@ -118,15 +122,13 @@ def detect_stops_labels(
                     continue
                 break
 
-            # Update centroid if using centroid method
             if method == 'centroid':
                 anchor_coords = ((j - i - k) * anchor_coords + coords[j]) / (j - i - k + 1)
-            elif method == 'median':
-                for axis_coords, c in zip(sorted_coords, coords[j]):
-                    insort(axis_coords, c)
-                mid = (j - i - k + 1) // 2
-                # v[mid] and v[~mid] coincide for odd lengths and are the middle pair otherwise.
-                anchor_coords = np.array([(v[mid] + v[~mid]) / 2 for v in sorted_coords])
+            elif method == 'medoid':
+                anchor_coords, sum_distances = utils._update_medoid(
+                    coords[j], coords[accepted], sum_distances, metric=metric
+                )
+                accepted.append(j)
 
             j += 1
 
@@ -136,7 +138,7 @@ def detect_stops_labels(
             labels[j] = -1
 
         time_spent = (times[j - 1] - start_time)
-        if time_spent >= dur_min*60:
+        if time_spent >= dur_min_seconds:
             if k:
                 labels[i:j] = np.where(labels[i:j] == -2, -1, cluster_id)
             else:
@@ -154,8 +156,8 @@ def detect_stops_labels(
 def detect_stops(
     data,
     delta_roam=100,
-    dt_max=15.0,
-    dur_min=5.0,
+    dt_max=15,
+    dur_min=5,
     method='sliding',
     complete_output=False,
     passthrough_cols=None,
@@ -173,13 +175,14 @@ def detect_stops(
         Input trajectory with spatial and temporal columns.
     delta_roam : float, default 100
         Maximum distance threshold in meters (for haversine) or map units (for euclidean).
-    dt_max : float, default 15.0
+    dt_max : float, default 15
         Maximum allowed gap in minutes between consecutive pings in a stop (including skipped pings).
-    dur_min : float, default 5.0
+    dur_min : float, default 5
         Minimum duration in minutes for a valid stop.
     method : str, default 'sliding'
-        The method used to define the circular containment area of the stop detection algorithm, depending on the center of the circular area, or "anchor" point for the active candidate stop: 'sliding' (first point), 'centroid'
-        (running mean) or 'median' (running median).
+        Anchor for both distance thresholds. 'sliding' uses the first ping,
+        'centroid' the mean of accepted pings, and 'medoid' the accepted ping
+        with the smallest sum of distances to the others.
     complete_output : bool, default False
         Whether to include additional stop statistics in output.
     passthrough_cols : list of str, optional
@@ -239,8 +242,8 @@ def detect_stops(
 def detect_stops_per_user(
     data,
     delta_roam=100,
-    dt_max=15.0,
-    dur_min=5.0,
+    dt_max=15,
+    dur_min=5,
     method='sliding',
     complete_output=False,
     passthrough_cols=None,
@@ -261,13 +264,14 @@ def detect_stops_per_user(
         by the stop-detection algorithm.
     delta_roam : float, default 100
         Maximum distance threshold in meters (for haversine) or map units (for euclidean).
-    dt_max : float, default 15.0
+    dt_max : float, default 15
         Maximum allowed gap in minutes between consecutive pings in a stop (including skipped pings).
-    dur_min : float, default 5.0
+    dur_min : float, default 5
         Minimum duration in minutes for a valid stop.
     method : str, default 'sliding'
-        The method used to define the circular containment area of the stop detection algorithm, depending on the center of the circular area, or "anchor" point for the active candidate stop: 'sliding' (first point), 'centroid'
-        (running mean) or 'median' (running median).
+        Anchor for both distance thresholds. 'sliding' uses the first ping,
+        'centroid' the mean of accepted pings, and 'medoid' the accepted ping
+        with the smallest sum of distances to the others.
     complete_output : bool, default False
         Whether to include additional stop statistics in output.
     passthrough_cols : list of str, optional
@@ -335,8 +339,8 @@ def detect_stops_per_user(
 def detect_stops_labels_per_user(
     data,
     delta_roam=100,
-    dt_max=15.0,
-    dur_min=5.0,
+    dt_max=15,
+    dur_min=5,
     method='sliding',
     traj_cols=None,
     n_jobs=1,
@@ -354,13 +358,14 @@ def detect_stops_labels_per_user(
         by the stop-detection algorithm.
     delta_roam : float, default 100
         Maximum distance threshold in meters (for haversine) or map units (for euclidean).
-    dt_max : float, default 15.0
+    dt_max : float, default 15
         Maximum allowed gap in minutes between consecutive pings in a stop (including skipped pings).
-    dur_min : float, default 5.0
+    dur_min : float, default 5
         Minimum duration in minutes for a valid stop.
     method : str, default 'sliding'
-        The method used to define the circular containment area of the stop detection algorithm, depending on the center of the circular area, or "anchor" point for the active candidate stop: 'sliding' (first point), 'centroid'
-        (running mean) or 'median' (running median).
+        Anchor for both distance thresholds. 'sliding' uses the first ping,
+        'centroid' the mean of accepted pings, and 'medoid' the accepted ping
+        with the smallest sum of distances to the others.
     traj_cols : dict, optional
         Mapping for 'x', 'y', 'longitude', 'latitude', 'timestamp', or 'datetime'.
         Use 'user_id' to map a differently named user column.
@@ -483,7 +488,7 @@ def lachesis_labels(
         coords = coords[:, ::-1]  # haversine helpers expect [lat, lon]
     
     # Parse if necessary
-    time_series = to_timestamp(data[traj_cols[t_key]]) if use_datetime else data[traj_cols[t_key]]
+    times = (to_timestamp(data[traj_cols[t_key]]) if use_datetime else data[traj_cols[t_key]]).to_numpy()
 
     i = 0
     n = len(data)
@@ -497,13 +502,13 @@ def lachesis_labels(
         )
     cluster_id = 0
     while i < n - 1:
-        t_i = time_series.iloc[i]
-        j_star = next((j for j in range(i, n) if (time_series.iloc[j] - t_i) >= dur_min * 60), -1)
+        t_i = times[i]
+        j_star = next((j for j in range(i, n) if (times[j] - t_i) >= dur_min * 60), -1)
         if j_star == -1:
             break
 
         d_start = utils._diameter(coords[i:j_star + 1], metric=metric)
-        time_diffs = np.diff(time_series.iloc[i:j_star + 1].values)
+        time_diffs = np.diff(times[i:j_star + 1])
         if (time_diffs > dt_max * 60).any() or d_start > delta_roam:
             i += 1
             continue
@@ -511,7 +516,7 @@ def lachesis_labels(
         j_final = j_star
         for j in range(j_star + 1, n):
             d_update = utils._update_diameter(coords[j], coords[i:j], d_start, metric=metric)
-            cc_diff = time_series.iloc[j] - time_series.iloc[j - 1]
+            cc_diff = times[j] - times[j - 1]
             if d_update > delta_roam or cc_diff > dt_max * 60:
                 j_final = j - 1
                 break
@@ -519,7 +524,7 @@ def lachesis_labels(
         else:
             j_final = n - 1
 
-        duration = (time_series.iloc[j_final] - time_series.iloc[i]) // 60
+        duration = (times[j_final] - times[i]) // 60
         if duration >= dur_min:
             labels[i : j_final + 1] = cluster_id
             if return_anchors:

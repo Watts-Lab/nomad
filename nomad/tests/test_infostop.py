@@ -35,11 +35,11 @@ def test_infostop_stop_table_keeps_location_cluster(home_work_home):
 
 
 @pytest.mark.parametrize("method,expected_coords,expected_duration", [
-    ("centroid", [3., 0.], 15),
-    ("first", [1., 1.], 10),
-    ("median", [1., 1.], 10),
+    ("centroid", [2.05, 0.25], 15),
+    ("first", [4 / 3, 1 / 3], 10),
+    ("medoid", [4 / 3, 1 / 3], 10),
 ])
-def test_infostop_reports_a_medoid_for_each_scan_anchor(method, expected_coords, expected_duration):
+def test_infostop_reports_a_centroid_for_each_scan_anchor(method, expected_coords, expected_duration):
     data = pd.DataFrame({
         "x": [0., 1., 3., 4.2],
         "y": [0., 1., 0., 0.],
@@ -48,17 +48,20 @@ def test_infostop_reports_a_medoid_for_each_scan_anchor(method, expected_coords,
 
     stops = infostop(data, r1=3, r2=1, method=method)
 
-    assert stops[["x", "y"]].iloc[0].tolist() == expected_coords
+    np.testing.assert_allclose(stops[["x", "y"]].iloc[0], expected_coords)
     assert stops["duration"].tolist() == [expected_duration]
 
 
-def test_infomap_uses_stop_centroids_with_median_scan(home_work_home):
-    # The two stop centroids are 5 units apart and their medians are 6 units apart.
+def test_infomap_uses_stop_centroids_with_medoid_scan(home_work_home):
+    # The two stop centroids are 5 units apart and their medoids are 6 units apart.
     home_work_home["x"] = [0., 0., 3., 6., 6., 6.]
 
     labels = infostop_labels(home_work_home, r1=3, r2=5.5, return_location_clusters=True)
 
     assert labels["location_cluster"].tolist() == [0] * 6
+    visits = infostop(home_work_home, r1=3, r2=5.5, coord_agg="medoid")
+    assert visits["location_cluster"].tolist() == [0]
+    assert visits["x"].tolist() == [3.]
 
 
 def test_infostop_supports_custom_location_cluster_column(home_work_home):
@@ -148,34 +151,42 @@ def test_geographic_radii_are_meters():
     assert labels["location_cluster"].tolist() == [0, 0, 0, 0]
 
 
-def test_median_scan_matches_naive_infostop_scan():
+def test_medoid_scan_matches_naive_infostop_scan():
     rng = np.random.default_rng(8)
     coords = rng.normal(size=(500, 2)) + np.repeat(np.arange(10) * 10, 50)[:, None]
     times = np.arange(500) * 60
     data = pd.DataFrame({"x": coords[:, 0], "y": coords[:, 1], "timestamp": times})
 
-    labels = detect_stops_labels(data, delta_roam=2, dur_min=5, dt_max=10, method="median")
+    labels = detect_stops_labels(data, delta_roam=2, dur_min=5, dt_max=10, method="medoid")
 
     expected = np.full(len(coords), -1)
     stop, start = 0, 0
-    for end in range(1, len(coords) + 1):
-        if end < len(coords) and np.linalg.norm(coords[end] - np.median(coords[start:end], axis=0)) <= 2:
-            continue
+    while start < len(coords):
+        end = start + 1
+        while end < len(coords):
+            window = coords[start:end]
+            distances = np.linalg.norm(window[:, None] - window[None, :], axis=2)
+            medoid = window[distances.sum(axis=1).argmin()]
+            if np.linalg.norm(coords[end] - medoid) > 2:
+                break
+            end += 1
         if times[end - 1] - times[start] >= 300:
             expected[start:end] = stop
             stop += 1
-        start = end
+            start = end
+        else:
+            start += 1
     np.testing.assert_array_equal(labels, expected)
 
 
-def test_median_scan_does_not_rescan_failed_event():
+def test_medoid_scan_retries_after_short_candidate():
     # Pings 0 and 1 form a short failed event. Rescanning from ping 1 would
-    # yield a stop at pings 1-3; Infostop resumes at the breaking ping 2.
+    # yield a stop at pings 1-3.
     data = pd.DataFrame({"x": [0., 1.5, 3., 3.], "y": 0., "timestamp": [0, 60, 120, 420]})
 
-    labels = detect_stops_labels(data, delta_roam=2, dur_min=5, dt_max=10, method="median")
+    labels = detect_stops_labels(data, delta_roam=2, dur_min=5, dt_max=10, method="medoid")
 
-    assert labels.tolist() == [-1, -1, 0, 0]
+    assert labels.tolist() == [-1, 0, 0, 0]
 
 
 @pytest.fixture

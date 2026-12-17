@@ -51,8 +51,8 @@ def test_lachesis_dbscan_clusters_and_merges_interrupted_visits(
     assert result['cluster'].tolist() == [0]
     assert result['timestamp'].tolist() == [0]
     assert result['duration'].tolist() == [40]
-    assert result['x'].tolist() == [0.0]
-    assert result['y'].tolist() == [0.0]
+    assert result['x'].tolist() == [0.5]
+    assert result['y'].tolist() == [0.5]
     assert 'location_cluster' not in result.columns
 
 
@@ -128,8 +128,8 @@ def test_lachesis_dbscan_supports_custom_columns():
     )
 
     assert result['cluster'].tolist() == [0]
-    assert result['east'].tolist() == [0.0]
-    assert result['north'].tolist() == [0.0]
+    assert result['east'].tolist() == [0.5]
+    assert result['north'].tolist() == [0.5]
     assert 'destination_id' not in result.columns
 
 

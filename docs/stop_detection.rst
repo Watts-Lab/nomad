@@ -156,8 +156,8 @@ This algorithm has the following parameters:
 * ``r2``: Maximum distance between stop centroids for an Infomap graph edge.
 * ``method``: Anchor point that defines the circular containment area in the
   first stage. Use ``'first'`` for the first ping, ``'centroid'`` for the running
-  coordinate-wise mean, or ``'median'`` (the default) for the running
-  coordinate-wise median.
+  coordinate-wise mean, or ``'medoid'`` (the default) for the running
+  medoid.
 * ``dur_min``: Minimum stop duration in minutes.
 * ``dt_max``: Maximum time gap permitted between consecutive pings in a visit in minutes.
 
