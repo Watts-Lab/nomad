@@ -76,6 +76,51 @@ def temp_output_dir():
 # TESTS
 # =============================================================================
 
+@pytest.mark.parametrize('kwargs', [
+    {'street_speed': 0}, {'street_speed': -1}, {'street_speed': float('nan')},
+    {'street_still_prob': -0.1}, {'street_still_prob': 1.1},
+    {'street_still_prob': float('nan')},
+])
+def test_invalid_street_settings(garden_city, default_ids, kwargs):
+    with pytest.raises(ValueError):
+        Agent('test', garden_city, home=default_ids['home'],
+              workplace=default_ids['work'], **kwargs)
+
+
+def test_street_defaults_preserve_seeded_trajectory(garden_city, default_ids, simple_dest_diary):
+    kwargs = dict(identifier='test', city=garden_city, home=default_ids['home'],
+                  workplace=default_ids['work'])
+    original = Agent(**kwargs)
+    explicit = Agent(**kwargs, street_speed=3.33, street_still_prob=0)
+    original.generate_trajectory(destination_diary=simple_dest_diary.copy(), seed=7)
+    explicit.generate_trajectory(destination_diary=simple_dest_diary.copy(), seed=7)
+    pd.testing.assert_frame_equal(original.trajectory, explicit.trajectory)
+    pd.testing.assert_frame_equal(original.diary, explicit.diary)
+
+
+def test_street_pause_and_slower_travel(garden_city, default_ids):
+    start = pd.Timestamp('2024-06-01', tz='UTC')
+    diary = pd.DataFrame({'datetime': [start, start + pd.Timedelta(minutes=40)],
+                          'duration': [40, 40],
+                          'location': [default_ids['home'], default_ids['work']]})
+    kwargs = dict(identifier='test', city=garden_city, home=default_ids['home'],
+                  workplace=default_ids['work'])
+    agents = [Agent(**kwargs, street_speed=speed, street_still_prob=pause)
+              for speed, pause in [(3.33, 0), (0.6, 0), (3.33, 1)]]
+    for agent in agents:
+        agent.generate_trajectory(destination_diary=diary.copy(), dt=1, seed=42)
+    fast, slow, paused = agents
+    assert slow.diary.loc[slow.diary.location.isna(), 'duration'].sum() > fast.diary.loc[fast.diary.location.isna(), 'duration'].sum()
+    travel = paused.diary[paused.diary.location.isna()]
+    assert not travel.empty
+    # The first travel step exits the building; once outside, probability 1
+    # keeps every subsequent position fixed and does not report an arrival.
+    points = paused.trajectory[paused.trajectory.timestamp >= travel.iloc[0].timestamp]
+    assert len(points) > 2
+    assert points[['x', 'y']].iloc[1:].nunique().eq(1).all()
+    assert default_ids['work'] not in paused.diary.location.values
+
+
 def test_complete_workflow(garden_city, simple_dest_diary, temp_output_dir, default_ids):
     """
     Integration test for the complete trajectory generation workflow.
